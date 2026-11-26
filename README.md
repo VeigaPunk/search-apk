@@ -7,7 +7,7 @@
 > build: open the downloaded file and, when Android asks, allow your browser or file
 > manager to install unknown apps. Release notes and the SHA-256 checksum are on the
 > [v0.3.1 release page](https://github.com/VeigaPunk/search-apk/releases/tag/v0.3.1);
-> earlier builds are under [Releases](https://github.com/VeigaPunk/search-apk/releases).
+> every published build is listed under [Releases](https://github.com/VeigaPunk/search-apk/releases).
 
 A Perplexity-like Android prototype with three search and answer providers:
 [Exa](https://exa.ai), [Parallel](https://parallel.ai) and
