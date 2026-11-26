@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Fixture build only: the fixture server runs on the emulator host
+    (http://10.0.2.2:8787), so this variant allows cleartext HTTP. The debug and
+    release manifests keep the platform default (cleartext disabled).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application android:usesCleartextTraffic="true" />
+
+</manifest>

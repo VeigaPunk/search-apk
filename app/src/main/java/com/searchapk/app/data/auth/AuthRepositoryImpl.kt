@@ -1,0 +1,806 @@
+package com.searchapk.app.data.auth
+
+import android.app.Activity
+import android.content.Context
+import com.searchapk.app.core.AuthRepository
+import com.searchapk.app.core.AuthState
+import com.searchapk.app.core.Credential
+import com.searchapk.app.core.Provider
+import com.searchapk.app.core.SearchException
+import com.searchapk.app.core.Session
+import java.net.URI
+import java.net.URLDecoder
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.completeWith
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
+
+/**
+ * Sign-in with one provider at a time: OAuth (dynamic client registration, the provider's page in a
+ * Custom Tab) for providers with an [OAuthConfig], by authorization code + PKCE or by device
+ * authorization as its [OAuthFlow] says, or a bring-your-own API key for any provider. Signing in
+ * replaces whatever session was stored. Credentials live encrypted in [AuthStore]; [state] mirrors
+ * what is stored.
+ */
+class AuthRepositoryImpl internal constructor(
+    private val store: AuthStore,
+    private val oauth: OAuthClient,
+    private val keys: ApiKeyValidator,
+    private val json: Json,
+    private val browserFor: (Activity) -> BrowserSession,
+    private val scope: CoroutineScope,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val oauthConfigs: Map<Provider, OAuthConfig> = OAuthConfig.DEFAULTS,
+) : AuthRepository {
+
+    constructor(context: Context, http: OkHttpClient, json: Json, appScope: CoroutineScope) : this(
+        store = KeystoreAuthStore(context.applicationContext, json),
+        oauth = OAuthClient(http, json),
+        keys = ApiKeyValidator(http, json),
+        json = json,
+        browserFor = ::CustomTabsBrowserSession,
+        scope = appScope,
+    )
+
+    private val _state = MutableStateFlow<AuthState>(AuthState.Loading)
+    override val state: StateFlow<AuthState> = _state.asStateFlow()
+
+    private val _redirect = MutableStateFlow<RedirectState>(RedirectState.Idle)
+
+    /**
+     * A sign-in being completed with no sign-in call waiting for it (the process was killed while
+     * the browser was open): a redirect, or a device sign-in checked once after the restart. The
+     * sign-in screen shows its progress and failure.
+     */
+    internal val redirectState: StateFlow<RedirectState> = _redirect.asStateFlow()
+
+    private val _device = MutableStateFlow<DeviceSignIn?>(null)
+
+    /**
+     * The device sign-in a sign-in call is waiting on while the user approves it on the provider's
+     * page; null otherwise. The sign-in screen shows its code and lets the user reopen the page.
+     */
+    internal val deviceSignIn: StateFlow<DeviceSignIn?> = _device.asStateFlow()
+
+    private val writeLock = Mutex()
+    private val refreshLock = Mutex()
+    /** Guarded by [writeLock]. A duplicate callback cannot start a second exchange. */
+    private var exchangingState: String? = null
+
+    /** In-memory copy of the stored record; replaced only under [writeLock] after a successful save. */
+    @Volatile private var record = AuthRecord()
+
+    /** Guarded by [refreshLock]. Runs in [scope] so a cancelled caller cannot lose a rotated refresh token. */
+    private var refreshJob: Deferred<Credential>? = null
+
+    private val attempt = AtomicReference<Attempt?>(null)
+
+    private val restored: Job = scope.launch(io) {
+        // A record that cannot be read at all means starting signed out, never a crash at launch.
+        record = runCatching { store.load() }.getOrElse { AuthRecord() }
+        _state.value = record.toState()
+    }
+
+    /** Collects an approval for a device sign-in a killed process left waiting; a new attempt stops it. */
+    private val leftOverCheck: Job = scope.launch {
+        restored.join()
+        record.device?.let { checkLeftOver(it) }
+    }
+
+    override suspend fun signInWithApiKey(provider: Provider, key: String): Session.ApiKey {
+        val trimmed = key.trim()
+        if (trimmed.isEmpty()) throw SearchException(SearchException.Kind.UNAUTHORIZED, "Enter your ${provider.label} API key.")
+        restored.join()
+        keys.validate(provider, trimmed)
+        update { AuthRecord(apiKey = StoredApiKey(provider, trimmed), clients = it.clients) }
+        return Session.ApiKey(provider, keyPreview(trimmed)).also { _state.value = AuthState.SignedIn(it) }
+    }
+
+    override suspend fun signInWithAccount(provider: Provider, activity: Activity): Session.Account {
+        val config = oauthConfig(provider)
+        val browser = browserFor(activity)
+        try {
+            return authorize(config, browser)
+        } finally {
+            browser.close()
+        }
+    }
+
+    /** The OAuth flow behind [signInWithAccount], with the browser abstracted for tests. */
+    internal suspend fun authorize(provider: Provider, browser: BrowserSession): Session.Account =
+        authorize(oauthConfig(provider), browser)
+
+    private suspend fun authorize(config: OAuthConfig, browser: BrowserSession): Session.Account =
+        when (val flow = config.flow) {
+            is OAuthFlow.AuthorizationCode -> authorizeWithRedirect(config, flow, browser)
+            is OAuthFlow.DeviceCode -> authorizeWithDeviceCode(config, browser)
+        }
+
+    private suspend fun authorizeWithRedirect(
+        config: OAuthConfig,
+        flow: OAuthFlow.AuthorizationCode,
+        browser: BrowserSession,
+    ): Session.Account {
+        restored.join()
+        val metadata = oauth.metadata(config)
+        val pkce = Pkce.generate()
+        val stateToken = Pkce.randomToken(16)
+        var clientId = clientFor(config, metadata, renew = false)
+        var url = oauth.authorizeUrl(config, flow, metadata, clientId, pkce.challenge, stateToken)
+        if (!oauth.acceptsAuthorization(config, url)) {
+            // The provider no longer knows the cached client: register once more. If the request is
+            // still refused, the provider's own page tells the user why.
+            clientId = clientFor(config, metadata, renew = true)
+            url = oauth.authorizeUrl(config, flow, metadata, clientId, pkce.challenge, stateToken)
+        }
+
+        val current = Attempt(redirectState = stateToken)
+        try {
+            update {
+                startAttempt(current)
+                it.copy(
+                    pending = PendingAuthorization(
+                        provider = config.provider,
+                        redirectUri = flow.redirectUri,
+                        state = stateToken,
+                        codeVerifier = pkce.verifier,
+                        clientId = clientId,
+                        tokenEndpoint = metadata.tokenEndpoint,
+                        revocationEndpoint = metadata.revocationEndpoint,
+                        createdAt = clock(),
+                    ),
+                    device = null,
+                )
+            }
+            browser.open(url.toString())
+            return coroutineScope {
+                // Back in the app without a redirect (tab closed, back pressed): the user cancelled.
+                val watcher = launch {
+                    browser.awaitReturn()
+                    withTimeoutOrNull(RETURN_GRACE_MS) { current.redirected.await() }
+                        ?: current.result.completeExceptionally(cancelled())
+                }
+                try {
+                    current.result.await()
+                } finally {
+                    watcher.cancel()
+                }
+            }
+        } finally {
+            try {
+                withContext(NonCancellable) { dropPending(stateToken) }
+            } finally {
+                attempt.compareAndSet(current, null)
+            }
+        }
+    }
+
+    /**
+     * Device authorization (RFC 8628): shows the provider's approval page and polls its token
+     * endpoint until the user approves or refuses, the code expires, a newer attempt replaces this
+     * one, or the caller is cancelled. Coming back to the app does not end the wait.
+     */
+    private suspend fun authorizeWithDeviceCode(config: OAuthConfig, browser: BrowserSession): Session.Account {
+        restored.join()
+        val metadata = oauth.metadata(config)
+        val endpoint = checkNotNull(metadata.deviceAuthorizationEndpoint) { "metadata() sets the endpoint of the provider's flow" }
+        var clientId = clientFor(config, metadata, renew = false)
+        val grant = try {
+            oauth.requestDeviceCode(config, endpoint, clientId)
+        } catch (e: OAuthProtocolException) {
+            if (e.error != "invalid_client") throw couldNotStart(config.provider, e)
+            // The provider no longer knows the cached client: register once more.
+            clientId = clientFor(config, metadata, renew = true)
+            try {
+                oauth.requestDeviceCode(config, endpoint, clientId)
+            } catch (again: OAuthProtocolException) {
+                throw couldNotStart(config.provider, again)
+            }
+        }
+        val pending = PendingDeviceAuthorization(
+            provider = config.provider,
+            deviceCode = grant.deviceCode,
+            userCode = grant.userCode,
+            pageUrl = grant.verificationUriComplete ?: grant.verificationUri,
+            clientId = clientId,
+            tokenEndpoint = metadata.tokenEndpoint,
+            revocationEndpoint = metadata.revocationEndpoint,
+            intervalMs = grant.interval * 1_000,
+            expiresAt = clock() + grant.expiresIn * 1_000,
+        )
+        val waiting = DeviceSignIn(pending.provider, pending.userCode, pending.pageUrl, pending.expiresAt)
+
+        val current = Attempt(redirectState = null)
+        try {
+            update {
+                startAttempt(current)
+                it.copy(pending = null, device = pending)
+            }
+            _device.value = waiting
+            browser.open(pending.pageUrl)
+            return coroutineScope {
+                val poller = launch {
+                    val outcome = try {
+                        Result.success(pollUntilAnswered(config, pending, browser))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: SearchException) {
+                        Result.failure(e)
+                    } catch (e: Exception) {
+                        Result.failure(SearchException(SearchException.Kind.UNKNOWN, "Sign-in failed. Try again.", e))
+                    }
+                    current.result.completeWith(outcome)
+                }
+                try {
+                    current.result.await()
+                } finally {
+                    poller.cancel()
+                }
+            }
+        } finally {
+            attempt.compareAndSet(current, null)
+            _device.compareAndSet(waiting, null)
+            // Ended one way or another: a code nobody waits for is not checked after a restart.
+            withContext(NonCancellable) { dropDevice(pending) }
+        }
+    }
+
+    /**
+     * Polls at the server's interval, and at once each time the user comes back from the browser:
+     * Android may freeze the app or block its network while the browser is in front, so an
+     * approval given there is often only seen on return.
+     */
+    private suspend fun pollUntilAnswered(
+        config: OAuthConfig,
+        pending: PendingDeviceAuthorization,
+        browser: BrowserSession,
+    ): Session.Account {
+        val returns = Channel<Unit>(Channel.CONFLATED)
+        val tokens = coroutineScope {
+            val watcher = launch {
+                while (true) {
+                    browser.awaitReturn()
+                    returns.send(Unit)
+                }
+            }
+            try {
+                awaitApproval(config, pending, returns)
+            } finally {
+                watcher.cancel()
+            }
+        }
+        return finishDevice(pending, tokens).also { browser.returnToApp() }
+    }
+
+    private suspend fun awaitApproval(
+        config: OAuthConfig,
+        pending: PendingDeviceAuthorization,
+        returns: ReceiveChannel<Unit>,
+    ): TokenResponse {
+        var interval = pending.intervalMs
+        var askNow = false
+        while (true) {
+            val left = pending.expiresAt - clock()
+            if (left <= 0) throw tookTooLong(pending.provider)
+            if (!askNow) withTimeoutOrNull(minOf(interval, left)) { returns.receive() }
+            val answer = pollUnlessReturned(config, pending, returns)
+            askNow = answer == null
+            when (answer) {
+                is DevicePoll.Approved -> return answer.tokens
+                DevicePoll.SlowDown -> interval += SLOW_DOWN_MS
+                DevicePoll.Pending, null -> Unit
+            }
+        }
+    }
+
+    /**
+     * [pollDevice], abandoned (null) when the user comes back while it is in flight: a request sent
+     * while Android blocked the app's network can hang long after the network is back.
+     */
+    private suspend fun pollUnlessReturned(
+        config: OAuthConfig,
+        pending: PendingDeviceAuthorization,
+        returns: ReceiveChannel<Unit>,
+    ): DevicePoll? = coroutineScope {
+        val poll = async { pollDevice(config, pending) }
+        val back = launch {
+            returns.receive()
+            poll.cancel()
+        }
+        try {
+            poll.await()
+        } catch (e: CancellationException) {
+            ensureActive()
+            null
+        } finally {
+            back.cancel()
+        }
+    }
+
+    /** One token request for [pending]. Throws [SearchException] for an answer that ends the sign-in. */
+    private suspend fun pollDevice(config: OAuthConfig, pending: PendingDeviceAuthorization): DevicePoll {
+        val provider = pending.provider
+        return try {
+            DevicePoll.Approved(oauth.pollDeviceToken(config, pending.tokenEndpoint, pending.clientId, pending.deviceCode))
+        } catch (e: OAuthProtocolException) {
+            when (e.error) {
+                "authorization_pending" -> DevicePoll.Pending
+                "slow_down" -> DevicePoll.SlowDown
+                "access_denied" -> throw accessDenied(provider)
+                "expired_token" -> throw tookTooLong(provider)
+                else -> {
+                    if (e.error == "invalid_client") forgetClient(provider, pending.clientId)
+                    throw couldNotFinish(provider, e)
+                }
+            }
+        } catch (e: SearchException) {
+            // No connection, a struggling server or too many requests: the code is still good.
+            if (e.kind == SearchException.Kind.RATE_LIMITED) DevicePoll.SlowDown else DevicePoll.Pending
+        }
+    }
+
+    /** Stores the session [tokens] open, unless [pending] was dropped or replaced meanwhile. */
+    private suspend fun finishDevice(pending: PendingDeviceAuthorization, tokens: TokenResponse): Session.Account {
+        val stored = accountTokens(pending.provider, tokens, pending.clientId, pending.tokenEndpoint, pending.revocationEndpoint)
+        var applied = false
+        val saved = update { current ->
+            if (current.device != pending) {
+                current
+            } else {
+                applied = true
+                AuthRecord(tokens = stored, profile = TokenClaims.profile(json, tokens), clients = current.clients)
+            }
+        }
+        if (!applied) throw cancelled()
+        return publishAccount(saved)
+    }
+
+    /**
+     * A device sign-in left by a process killed while the browser was in front: a few token
+     * requests over a couple of seconds, while the screen shows the sign-in finishing. Only an
+     * approval counts; anything else drops it without a word.
+     */
+    private suspend fun checkLeftOver(pending: PendingDeviceAuthorization) {
+        val finishing = RedirectState.InProgress(pending.provider)
+        try {
+            val config = oauthConfigs[pending.provider] ?: return
+            if (pending.expiresAt <= clock()) return
+            _redirect.compareAndSet(RedirectState.Idle, finishing)
+            repeat(LEFT_OVER_POLLS) { index ->
+                if (index > 0) delay(pending.intervalMs)
+                val answer = pollDevice(config, pending)
+                if (answer is DevicePoll.Approved) {
+                    finishDevice(pending, answer.tokens)
+                    return
+                }
+            }
+        } catch (_: SearchException) {
+            // Refused, expired, replaced or unsaved: nothing to show.
+        } finally {
+            withContext(NonCancellable) { dropDevice(pending) }
+            _redirect.compareAndSet(finishing, RedirectState.Idle)
+        }
+    }
+
+    /** Forgets [pending] if it is still the stored device authorization. Storage trouble leaves it for the next start. */
+    private suspend fun dropDevice(pending: PendingDeviceAuthorization) {
+        try {
+            update { if (it.device == pending) it.copy(device = null) else it }
+        } catch (_: SearchException) {
+            // The next start checks it once more and drops it then.
+        }
+    }
+
+    /** Makes a new attempt the only one: a waiting older attempt ends as cancelled, a left-over check stops. */
+    private fun startAttempt(current: Attempt) {
+        leftOverCheck.cancel()
+        attempt.getAndSet(current)?.result?.completeExceptionally(cancelled())
+    }
+
+    /**
+     * Receives a redirect (`com.searchapk.app:/oauth2redirect?…`) from [OAuthRedirectActivity]. The
+     * pending request it answers, matched by `state`, decides the provider and token endpoint. Marks
+     * the waiting attempt as answered at once (so returning to the app is not read as a cancel),
+     * then finishes the token exchange in the app scope, which also works when no caller is waiting
+     * any more.
+     */
+    internal fun handleRedirect(uri: String?) {
+        val params = RedirectParams.parse(uri) ?: return
+        scope.launch {
+            restored.join()
+            var waiting: Attempt? = null
+            var provider: Provider? = null
+            val outcome = try {
+                val pending = writeLock.withLock {
+                    val request = record.pending?.takeIf { it.state == params.state } ?: return@launch
+                    if (exchangingState == request.state) return@launch
+                    exchangingState = request.state
+                    provider = request.provider
+                    waiting = attempt.get()?.takeIf { it.redirectState == request.state && !it.result.isCompleted }
+                    if (waiting == null) _redirect.value = RedirectState.InProgress(request.provider)
+                    waiting?.redirected?.complete(Unit)
+                    request
+                }
+                try {
+                    Result.success(completeAuthorization(pending, params))
+                } finally {
+                    withContext(NonCancellable) { dropPending(pending.state) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SearchException) {
+                Result.failure(e)
+            } catch (e: Exception) {
+                Result.failure(SearchException(SearchException.Kind.UNKNOWN, "Sign-in failed. Try again.", e))
+            }
+            if (waiting != null) {
+                waiting?.result?.completeWith(outcome)
+                return@launch
+            }
+            _redirect.value = outcome.exceptionOrNull()
+                ?.takeIf { _state.value !is AuthState.SignedIn }
+                ?.takeUnless { it is SearchException && it.kind == SearchException.Kind.CANCELLED }
+                ?.let { RedirectState.Failed(it.message ?: "Sign-in failed. Try again.", provider) }
+                ?: RedirectState.Idle
+        }
+    }
+
+    /** Clears a shown [RedirectState.Failed]. */
+    internal fun dismissRedirectFailure() {
+        _redirect.update { if (it is RedirectState.Failed) RedirectState.Idle else it }
+    }
+
+    override suspend fun signOut() {
+        restored.join()
+        val tokens = record.tokens
+        update { AuthRecord(clients = it.clients) }
+        _redirect.value = RedirectState.Idle
+        _state.value = AuthState.SignedOut
+        // Exa revokes best-effort. Parallel and Brave have no revoke endpoint: their local
+        // credentials have already been forgotten on every auth path.
+        scope.launch {
+            val endpoint = tokens?.revocationEndpoint ?: return@launch
+            val (token, hint) = tokens.refreshToken?.let { it to "refresh_token" } ?: (tokens.accessToken to "access_token")
+            runCatching { withContext(NonCancellable) { oauth.revoke(endpoint, tokens.clientId, token, hint) } }
+        }
+    }
+
+    override suspend fun credential(forceRefresh: Boolean): Credential {
+        restored.join()
+        val seen = record
+        seen.apiKey?.let { return Credential.ApiKey(it.provider, it.key) }
+        val tokens = seen.tokens ?: throw signedOut()
+        if (!forceRefresh && tokens.isFresh()) return tokens.bearer()
+
+        val job = refreshLock.withLock {
+            val latest = record.tokens ?: throw signedOut()
+            // Another caller refreshed while this one waited: its token is the fresh one.
+            if (latest.accessToken != tokens.accessToken && latest.isFresh()) return latest.bearer()
+            if (!forceRefresh && latest.isFresh()) return latest.bearer()
+            refreshJob?.takeIf { it.isActive } ?: scope.async(io) { refresh(latest) }.also { refreshJob = it }
+        }
+        return job.await()
+    }
+
+    private suspend fun refresh(latest: StoredTokens): Credential {
+        val provider = latest.provider
+        // No refresh token (Parallel never issues one): a refused token cannot be renewed.
+        val refreshToken = latest.refreshToken ?: run {
+            endSession(latest, clearClient = false)
+            throw sessionExpired(provider)
+        }
+        val response = try {
+            oauth.refresh(oauthConfig(provider), latest.tokenEndpoint, latest.clientId, refreshToken)
+        } catch (e: OAuthProtocolException) {
+            if (e.error in SESSION_ENDING_ERRORS || e.status == 401) {
+                endSession(latest, clearClient = e.error == "invalid_client")
+                throw sessionExpired(provider)
+            }
+            throw SearchException(
+                SearchException.Kind.SERVER,
+                "${provider.label} couldn't renew your session (${e.error}). Try again in a moment.",
+            )
+        }
+        val renewed = latest.copy(
+            accessToken = response.accessToken,
+            refreshToken = response.refreshToken ?: refreshToken,
+            expiresAt = expiresAt(response),
+        )
+        val claims = TokenClaims.profile(json, response)
+        var applied = false
+        val saved = update { current ->
+            // Signed out (or signed in afresh) while the refresh was in flight: drop the result.
+            if (current.tokens != latest) {
+                current
+            } else {
+                applied = true
+                current.copy(tokens = renewed, profile = (current.profile ?: Profile()).mergedWith(claims))
+            }
+        }
+        if (!applied) throw signedOut()
+        saved.session()?.let { _state.value = AuthState.SignedIn(it) }
+        return renewed.bearer()
+    }
+
+    private suspend fun completeAuthorization(pending: PendingAuthorization, params: RedirectParams): Session.Account {
+        val provider = pending.provider
+        params.error?.let { error ->
+            if (error == "access_denied") throw accessDenied(provider)
+            val detail = params.errorDescription ?: error
+            throw SearchException(SearchException.Kind.UNKNOWN, "${provider.label} couldn't sign you in ($detail). Try again.")
+        }
+        if (clock() - pending.createdAt > PENDING_TTL_MS) {
+            throw SearchException(SearchException.Kind.UNKNOWN, "This sign-in has expired. Start again.")
+        }
+        val code = params.code
+            ?: throw SearchException(SearchException.Kind.UNKNOWN, "${provider.label} didn't return a sign-in code. Try again.")
+        val response = try {
+            oauth.exchangeCode(
+                oauthConfig(provider),
+                pending.tokenEndpoint,
+                pending.clientId,
+                code,
+                pending.codeVerifier,
+                pending.redirectUri,
+            )
+        } catch (e: OAuthProtocolException) {
+            if (e.error == "invalid_client") forgetClient(provider, pending.clientId)
+            throw couldNotFinish(provider, e)
+        }
+        val tokens = accountTokens(provider, response, pending.clientId, pending.tokenEndpoint, pending.revocationEndpoint)
+        return writeLock.withLock {
+            if (record.pending != pending) throw cancelled()
+            publishAccount(saveLocked(AuthRecord(tokens = tokens, profile = TokenClaims.profile(json, response), clients = record.clients)))
+        }
+    }
+
+    private suspend fun dropPending(state: String) = writeLock.withLock {
+        if (record.pending?.state == state) saveLocked(record.copy(pending = null))
+        if (exchangingState == state) exchangingState = null
+    }
+
+    private fun accountTokens(
+        provider: Provider,
+        response: TokenResponse,
+        clientId: String,
+        tokenEndpoint: String,
+        revocationEndpoint: String?,
+    ) = StoredTokens(
+        provider = provider,
+        accessToken = response.accessToken,
+        refreshToken = response.refreshToken,
+        expiresAt = expiresAt(response),
+        clientId = clientId,
+        tokenEndpoint = tokenEndpoint,
+        revocationEndpoint = revocationEndpoint,
+    )
+
+    /** Announces the account session [saved] holds. */
+    private fun publishAccount(saved: AuthRecord): Session.Account {
+        val session = saved.session() as Session.Account
+        _state.value = AuthState.SignedIn(session)
+        return session
+    }
+
+    private suspend fun clientFor(config: OAuthConfig, metadata: ServerMetadata, renew: Boolean): String {
+        val cached = record.clients[config.provider]
+        if (!renew && cached != null && cached.registrationEndpoint == metadata.registrationEndpoint) return cached.clientId
+        val clientId = try {
+            oauth.register(config, metadata.registrationEndpoint)
+        } catch (e: OAuthProtocolException) {
+            val detail = e.description ?: e.error
+            throw SearchException(
+                SearchException.Kind.UNKNOWN,
+                "${config.provider.label} sign-in isn't possible for this app right now ($detail).",
+            )
+        }
+        update { it.copy(clients = it.clients + (config.provider to RegisteredClient(clientId, metadata.registrationEndpoint))) }
+        return clientId
+    }
+
+    /** Drops [provider]'s cached client if it is still [clientId]. */
+    private suspend fun forgetClient(provider: Provider, clientId: String) {
+        update { current ->
+            if (current.clients[provider]?.clientId == clientId) current.copy(clients = current.clients - provider) else current
+        }
+    }
+
+    /** Drops the OAuth session if it is still the one that failed to refresh. */
+    private suspend fun endSession(failed: StoredTokens, clearClient: Boolean) {
+        var ended = false
+        update { current ->
+            if (current.tokens != failed) {
+                current
+            } else {
+                ended = true
+                val client = current.clients[failed.provider]
+                val clients = if (clearClient && client?.clientId == failed.clientId) current.clients - failed.provider else current.clients
+                AuthRecord(clients = clients)
+            }
+        }
+        if (ended) _state.value = AuthState.SignedOut
+    }
+
+    /** Persists `transform(record)` and then publishes it in memory; the save itself is not cancellable. */
+    private suspend fun update(transform: (AuthRecord) -> AuthRecord): AuthRecord = writeLock.withLock {
+        saveLocked(transform(record))
+    }
+
+    /** Called only under [writeLock]. */
+    private suspend fun saveLocked(next: AuthRecord): AuthRecord {
+        if (next != record) {
+            try {
+                withContext(io + NonCancellable) { store.save(next) }
+            } catch (e: Exception) {
+                throw SearchException(SearchException.Kind.UNKNOWN, "Couldn't save your sign-in on this device.", e)
+            }
+            record = next
+        }
+        return next
+    }
+
+    private fun oauthConfig(provider: Provider): OAuthConfig = oauthConfigs[provider]
+        ?: throw SearchException(
+            SearchException.Kind.UNKNOWN,
+            "${provider.label} has no account sign-in. Sign in with an API key instead.",
+        )
+
+    private fun StoredTokens.isFresh(): Boolean = expiresAt - clock() > REFRESH_MARGIN_MS
+
+    private fun StoredTokens.bearer() = Credential.Bearer(provider, accessToken)
+
+    private fun expiresAt(response: TokenResponse): Long =
+        response.expiresIn?.takeIf { it > 0 }?.let { clock() + it * 1_000 } ?: Long.MAX_VALUE
+
+    private fun AuthRecord.toState(): AuthState = session()?.let { AuthState.SignedIn(it) } ?: AuthState.SignedOut
+
+    private fun AuthRecord.session(): Session? = when {
+        apiKey != null -> Session.ApiKey(apiKey.provider, keyPreview(apiKey.key))
+        tokens != null -> (profile ?: Profile()).let {
+            Session.Account(tokens.provider, it.displayName, it.email, it.avatarUrl)
+        }
+        else -> null
+    }
+
+    private fun Profile.mergedWith(newer: Profile) = Profile(
+        displayName = newer.displayName ?: displayName,
+        email = newer.email ?: email,
+        avatarUrl = newer.avatarUrl ?: avatarUrl,
+    )
+
+    private fun cancelled() = SearchException(SearchException.Kind.CANCELLED, "Sign-in was cancelled.")
+
+    private fun signedOut() = SearchException(SearchException.Kind.UNAUTHORIZED, "You're signed out. Sign in to continue.")
+
+    private fun sessionExpired(provider: Provider) =
+        SearchException(SearchException.Kind.UNAUTHORIZED, "Your ${provider.label} session has expired. Sign in again.")
+
+    private fun accessDenied(provider: Provider) =
+        SearchException(SearchException.Kind.UNAUTHORIZED, "Access to your ${provider.label} account wasn't granted.")
+
+    private fun tookTooLong(provider: Provider) =
+        SearchException(SearchException.Kind.UNKNOWN, "Signing in to ${provider.label} took too long. Start again.")
+
+    private fun couldNotStart(provider: Provider, e: OAuthProtocolException) = SearchException(
+        SearchException.Kind.UNKNOWN,
+        "${provider.label} couldn't start signing you in (${e.description ?: e.error}). Try again.",
+    )
+
+    private fun couldNotFinish(provider: Provider, e: OAuthProtocolException) = SearchException(
+        SearchException.Kind.UNKNOWN,
+        "${provider.label} couldn't finish signing you in (${e.description ?: e.error}). Try again.",
+    )
+
+    /** One sign-in attempt; [redirectState] identifies its browser callback, or is null for polling. */
+    private class Attempt(val redirectState: String?) {
+        /** Completed only when this attempt's redirect is claimed. */
+        val redirected = CompletableDeferred<Unit>()
+        val result = CompletableDeferred<Session.Account>()
+    }
+
+    /** What one device token request said. */
+    private sealed interface DevicePoll {
+        class Approved(val tokens: TokenResponse) : DevicePoll
+        data object Pending : DevicePoll
+        data object SlowDown : DevicePoll
+    }
+
+    internal companion object {
+        /** Refresh when the access token has less than this left. */
+        const val REFRESH_MARGIN_MS = 60_000L
+
+        /** How long after the app resumes a redirect may still arrive before the attempt counts as cancelled. */
+        const val RETURN_GRACE_MS = 1_000L
+
+        /** An authorization request older than this is not exchanged. */
+        const val PENDING_TTL_MS = 15 * 60_000L
+
+        /** RFC 8628 §3.5: every `slow_down` lengthens the polling interval by five seconds. */
+        const val SLOW_DOWN_MS = 5_000L
+
+        /** Token requests for a device sign-in left by a killed process, one interval apart. */
+        const val LEFT_OVER_POLLS = 3
+
+        val SESSION_ENDING_ERRORS = setOf("invalid_grant", "invalid_client", "unauthorized_client", "invalid_scope")
+    }
+}
+
+/**
+ * Progress of a sign-in that no sign-in call is waiting for. [InProgress.provider] and
+ * [Failed.provider] name the provider of the stored request it answers, once it is known, so the
+ * sign-in screen can show that provider instead of its default.
+ */
+internal sealed interface RedirectState {
+    data object Idle : RedirectState
+    data class InProgress(val provider: Provider? = null) : RedirectState
+    data class Failed(val message: String, val provider: Provider?) : RedirectState
+}
+
+/**
+ * A device sign-in waiting for the user: [provider]'s page at [pageUrl] may ask for [userCode],
+ * which stops working at [expiresAt] (epoch millis).
+ */
+internal data class DeviceSignIn(
+    val provider: Provider,
+    val userCode: String,
+    val pageUrl: String,
+    val expiresAt: Long,
+)
+
+/** Query parameters of an OAuth redirect to this app. */
+internal data class RedirectParams(
+    val code: String?,
+    val state: String?,
+    val error: String?,
+    val errorDescription: String?,
+) {
+    companion object {
+        /** Parses a redirect URI; null for anything that is not this app's `com.searchapk.app:/oauth2redirect`. */
+        fun parse(uri: String?): RedirectParams? {
+            val parsed = try {
+                URI(uri ?: return null)
+            } catch (_: Exception) {
+                return null
+            }
+            if (!parsed.scheme.equals(REDIRECT_SCHEME, ignoreCase = true)) return null
+            if (parsed.rawAuthority != null || parsed.rawPath != "/$REDIRECT_NAME") return null
+            val query = try {
+                parsed.rawQuery.orEmpty().split('&').filter { it.isNotEmpty() }.associate { part ->
+                    URLDecoder.decode(part.substringBefore('='), "UTF-8") to
+                        URLDecoder.decode(part.substringAfter('=', ""), "UTF-8")
+                }
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+            fun value(name: String) = query[name]?.takeIf { it.isNotEmpty() }
+            return RedirectParams(value("code"), value("state"), value("error"), value("error_description"))
+        }
+
+        private const val REDIRECT_SCHEME = "com.searchapk.app"
+        private const val REDIRECT_NAME = "oauth2redirect"
+    }
+}

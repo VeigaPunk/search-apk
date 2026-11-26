@@ -1,0 +1,770 @@
+package com.searchapk.app.data.brave
+
+import android.app.Activity
+import app.cash.turbine.test
+import com.searchapk.app.core.AnswerEvent
+import com.searchapk.app.core.AskRequest
+import com.searchapk.app.core.AuthRepository
+import com.searchapk.app.core.AuthState
+import com.searchapk.app.core.Credential
+import com.searchapk.app.core.DiscoverTopic
+import com.searchapk.app.core.Focus
+import com.searchapk.app.core.Provider
+import com.searchapk.app.core.SearchException
+import com.searchapk.app.core.SearchMode
+import com.searchapk.app.core.Session
+import com.searchapk.app.core.Source
+import com.searchapk.app.core.Turn
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import mockwebserver3.MockResponse
+import mockwebserver3.MockResponseBody
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import okhttp3.OkHttpClient
+import okio.BufferedSink
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+
+class BraveBackendTest {
+
+    private lateinit var server: MockWebServer
+    private lateinit var auth: FakeAuth
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+        auth = FakeAuth()
+    }
+
+    @After
+    fun tearDown() {
+        server.close()
+    }
+
+    @Test
+    fun searchRequestCarriesTheBraveAnswerShape() = runTest {
+        server.enqueue(sseResponse(sseData(textChunk("ok"))))
+
+        backend().ask(askRequest()).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            assertEquals(AnswerEvent.TextDelta("ok"), awaitItem())
+            awaitComplete()
+        }
+
+        val recorded = server.takeRequest()
+        assertEquals("POST", recorded.method)
+        assertEquals("/res/v1/chat/completions", recorded.url.encodedPath)
+        assertEquals("test-key", recorded.headers["X-Subscription-Token"])
+        assertEquals("text/event-stream", recorded.headers["Accept"])
+
+        val body = recorded.bodyJson()
+        assertEquals("brave", body.getString("model"))
+        assertTrue(body.getBoolean("stream"))
+        assertTrue(body.getBoolean("enable_citations"))
+        assertFalse(body.has("enable_research"))
+        assertEquals(
+            "medium",
+            body.getJSONObject("web_search_options").getString("search_context_size"),
+        )
+        val messages = body.getJSONArray("messages")
+        assertEquals(1, messages.length())
+        val message = messages.getJSONObject(0)
+        assertEquals("user", message.getString("role"))
+        assertEquals("What is Brave?\n\n${com.searchapk.app.data.AnswerLanguage.RULE}", message.getString("content"))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun modesChooseContextSizeAndResearchFlags() = runTest {
+        val contexts = linkedMapOf(
+            SearchMode.FAST to "low",
+            SearchMode.PRO to "high",
+        )
+        for ((mode, size) in contexts) {
+            server.enqueue(sseResponse(sseData(textChunk("ok"))))
+
+            backend().ask(askRequest(mode = mode)).test {
+                assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+                assertEquals(AnswerEvent.TextDelta("ok"), awaitItem())
+                awaitComplete()
+            }
+
+            val body = server.takeRequest().bodyJson()
+            assertTrue(body.getBoolean("enable_citations"))
+            assertFalse(body.has("enable_research"))
+            assertEquals(
+                size,
+                body.getJSONObject("web_search_options").getString("search_context_size"),
+            )
+        }
+
+        server.enqueue(sseResponse(sseData(textChunk("ok"))))
+        backend().ask(askRequest(mode = SearchMode.RESEARCH)).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            assertEquals(AnswerEvent.TextDelta("ok"), awaitItem())
+            awaitComplete()
+        }
+        val research = server.takeRequest().bodyJson()
+        assertTrue(research.getBoolean("enable_research"))
+        assertFalse(research.has("enable_citations"))
+        assertFalse(research.has("web_search_options"))
+    }
+
+    @Test
+    fun historyAndFocusAreFoldedIntoTheSingleUserMessage() = runTest {
+        server.enqueue(sseResponse(sseData(textChunk("ok"))))
+        server.enqueue(sseResponse(sseData(textChunk("ok"))))
+
+        val history = listOf(
+            turn(1, "earlier question", "earlier answer"),
+        )
+        backend().ask(askRequest(query = "follow-up", history = history)).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            assertEquals(AnswerEvent.TextDelta("ok"), awaitItem())
+            awaitComplete()
+        }
+        val withHistory = server.takeRequest().bodyJson().getJSONArray("messages")
+        assertEquals(1, withHistory.length())
+        val historyMessage = withHistory.getJSONObject(0)
+        assertEquals("user", historyMessage.getString("role"))
+        val historyContent = historyMessage.getString("content")
+        assertTrue(historyContent.contains("earlier question"))
+        assertTrue(historyContent.endsWith("Follow-up question: follow-up\n\n${com.searchapk.app.data.AnswerLanguage.RULE}"))
+
+        backend().ask(askRequest(focus = Focus.NEWS)).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            assertEquals(AnswerEvent.TextDelta("ok"), awaitItem())
+            awaitComplete()
+        }
+        val newsMessages = server.takeRequest().bodyJson().getJSONArray("messages")
+        assertEquals(1, newsMessages.length())
+        val newsContent = newsMessages.getJSONObject(0).getString("content")
+        assertTrue(newsContent.startsWith("What is Brave?"))
+        assertTrue(newsContent.contains("Prefer recent reporting from established news outlets."))
+    }
+
+    @Test
+    fun streamsTextCitationSourcesAndIgnoresUsage() = runTest {
+        val url = "https://www.example.com/news/lady-gaga-discography.html"
+        val citation = citation(
+            url = url,
+            favicon = "https://imgs.search.brave.com/lady.png",
+            snippet = "Lady Gaga <b>discography</b> on Wikipedia",
+        )
+        val usage =
+            """<usage>{"X-Request-Requests":1,"X-Request-Queries":2,"X-Request-Tokens-In":1234,"X-Request-Tokens-Out":300,"X-Request-Total-Cost":0.01567}</usage>"""
+        val body = sseData(
+            textChunk("Paris is the capital."),
+            textChunk(citation),
+            textChunk(usage),
+            textChunk(" More."),
+            "[DONE]",
+        )
+        server.enqueue(sseResponse(body))
+
+        backend().ask(askRequest()).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            assertEquals(AnswerEvent.TextDelta("Paris is the capital."), awaitItem())
+            val sources = awaitItem() as AnswerEvent.Sources
+            val source = sources.sources.single()
+            assertEquals(url, source.url)
+            assertEquals("https://imgs.search.brave.com/lady.png", source.favicon)
+            assertEquals("Lady Gaga discography on Wikipedia", source.snippet)
+            assertEquals("Lady gaga discography – example.com", source.title)
+            assertEquals(AnswerEvent.TextDelta("[1]"), awaitItem())
+            assertEquals(AnswerEvent.TextDelta(" More."), awaitItem())
+            awaitComplete()
+        }
+    }
+
+    @Test
+    fun splitCitationsMatchWholeCitationsAndReuseNumbers() = runTest {
+        val firstUrl = "https://example.com/a"
+        val secondUrl = "https://example.org/second-article"
+        val firstCitation = citation(
+            url = firstUrl,
+            favicon = "https://imgs.search.brave.com/a.png",
+            snippet = "First source",
+        )
+        val secondCitation = citation(url = secondUrl)
+        val glued = "Text.$firstCitation Next"
+        val faviconKey = glued.indexOf("\"favicon\"")
+        assertTrue(faviconKey > 0)
+        val cut = faviconKey + 5
+        val wholeBody = sseData(
+            textChunk(glued),
+            textChunk(firstCitation),
+            textChunk(secondCitation),
+        )
+        val splitBody = sseData(
+            textChunk(glued.substring(0, cut)),
+            textChunk(glued.substring(cut)),
+            textChunk(firstCitation),
+            textChunk(secondCitation),
+        )
+        server.enqueue(sseResponse(wholeBody))
+        server.enqueue(sseResponse(splitBody))
+
+        val whole = backend().ask(askRequest()).toList()
+        val split = backend().ask(askRequest()).toList()
+
+        val firstSource = Source(
+            url = firstUrl,
+            title = readableTitle(firstUrl),
+            favicon = "https://imgs.search.brave.com/a.png",
+            snippet = "First source",
+        )
+        val secondSource = Source(
+            url = secondUrl,
+            title = readableTitle(secondUrl),
+        )
+        val expected = listOf(
+            AnswerEvent.Status("Searching the web"),
+            AnswerEvent.TextDelta("Text."),
+            AnswerEvent.Sources(listOf(firstSource)),
+            AnswerEvent.TextDelta("[1]"),
+            AnswerEvent.TextDelta(" Next"),
+            AnswerEvent.TextDelta("[1]"),
+            AnswerEvent.Sources(listOf(firstSource, secondSource)),
+            AnswerEvent.TextDelta("[2]"),
+        )
+        assertEquals(expected, whole)
+        assertEquals(whole, split)
+    }
+
+    @Test
+    fun readableTitleUsesTheLastPathSegmentAndHost() {
+        assertEquals(
+            "Lady gaga discography – example.com",
+            readableTitle("https://www.example.com/news/lady-gaga-discography.html"),
+        )
+        assertEquals("example.com", readableTitle("https://example.com/"))
+    }
+
+    @Test
+    fun researchProgressAnswerMarkersAndBlindspotsAreRendered() = runTest {
+        val body = sseData(
+            textChunk("""<queries>["brave search api"]</queries><progress>{}</progress>"""),
+            textChunk("<answer>Brave is a search engine.</answer>"),
+            textChunk("<blindspots>Pricing details are sparse.</blindspots>"),
+            "[DONE]",
+        )
+        server.enqueue(sseResponse(body))
+
+        backend().ask(askRequest(mode = SearchMode.RESEARCH)).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            assertEquals(AnswerEvent.Status("Searching for “brave search api”"), awaitItem())
+            assertEquals(AnswerEvent.Status("Researching"), awaitItem())
+            assertEquals(AnswerEvent.TextDelta("Brave is a search engine."), awaitItem())
+            assertEquals(
+                AnswerEvent.TextDelta("\n\n## Knowledge gaps\n\nPricing details are sparse."),
+                awaitItem(),
+            )
+            awaitComplete()
+        }
+    }
+
+    @Test
+    fun planRefusalFallsBackToWebSearchAndSticksPerKey() = runTest {
+        val brave = backend()
+        server.enqueue(errorResponse(400, planRefusalBody))
+        server.enqueue(jsonResponse(webSearchBody))
+
+        brave.ask(askRequest()).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            val sources = awaitItem() as AnswerEvent.Sources
+            assertEquals(
+                listOf("https://example.com/brave", "https://example.org/second"),
+                sources.sources.map { it.url },
+            )
+            assertEquals("Brave search & answers", sources.sources[0].title)
+            assertEquals("https://imgs.search.brave.com/favicon", sources.sources[0].favicon)
+            assertEquals("https://imgs.search.brave.com/thumb", sources.sources[0].image)
+            assertEquals("2026-11-20T08:00:00.000Z", sources.sources[0].publishedDate)
+            assertEquals("Brave is & fast", sources.sources[0].snippet)
+            val text = awaitItem() as AnswerEvent.TextDelta
+            assertTrue(
+                text.text.startsWith(
+                    "Your Brave Search API key's plan doesn't include Answers, " +
+                        "so here are the top search results instead.",
+                ),
+            )
+            assertTrue(text.text.contains("1. **"))
+            assertTrue(text.text.contains("[1]"))
+            assertTrue(text.text.contains("[2]"))
+            awaitComplete()
+        }
+
+        val chat = server.takeRequest()
+        assertEquals("/res/v1/chat/completions", chat.url.encodedPath)
+        assertEquals("test-key", chat.headers["X-Subscription-Token"])
+        val web = server.takeRequest()
+        assertEquals("GET", web.method)
+        assertEquals("/res/v1/web/search", web.url.encodedPath)
+        assertEquals("What is Brave?", web.url.queryParameter("q"))
+        assertEquals("10", web.url.queryParameter("count"))
+        assertEquals("false", web.url.queryParameter("text_decorations"))
+        assertEquals("web", web.url.queryParameter("result_filter"))
+        assertEquals("test-key", web.headers["X-Subscription-Token"])
+        assertEquals(2, server.requestCount)
+
+        server.enqueue(jsonResponse(webSearchBody))
+        brave.ask(askRequest()).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            assertTrue(awaitItem() is AnswerEvent.Sources)
+            assertTrue(awaitItem() is AnswerEvent.TextDelta)
+            awaitComplete()
+        }
+        assertEquals(3, server.requestCount)
+        assertEquals("/res/v1/web/search", server.takeRequest().url.encodedPath)
+
+        auth.current = Credential.ApiKey(Provider.BRAVE, "other-key")
+        server.enqueue(sseResponse(sseData(textChunk("fresh answer"))))
+        brave.ask(askRequest()).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            assertEquals(AnswerEvent.TextDelta("fresh answer"), awaitItem())
+            awaitComplete()
+        }
+        assertEquals(4, server.requestCount)
+        val again = server.takeRequest()
+        assertEquals("/res/v1/chat/completions", again.url.encodedPath)
+        assertEquals("other-key", again.headers["X-Subscription-Token"])
+    }
+
+    @Test
+    fun answers401WithPlanRefusalReturnsWebDigestWithoutRefreshingKey() = runTest {
+        server.enqueue(errorResponse(401, """{"error":{"status":401,"code":"OPTION_NOT_IN_PLAN"}}"""))
+        server.enqueue(jsonResponse(webSearchBody))
+
+        val events = backend().ask(askRequest()).toList()
+
+        assertEquals(2, server.requestCount)
+        assertEquals("/res/v1/chat/completions", server.takeRequest().url.encodedPath)
+        assertEquals("/res/v1/web/search", server.takeRequest().url.encodedPath)
+        assertTrue(true !in auth.calls)
+        val digest = (events.last() as AnswerEvent.TextDelta).text
+        assertTrue(digest.contains("1. **Brave search & answers** — Brave is & fast [1]"))
+    }
+
+    @Test
+    fun switchingProviderAfterAnswersRefusalPreventsWebRequest() = runTest {
+        server.enqueue(errorResponse(400, planRefusalBody))
+        server.enqueue(jsonResponse(webSearchBody))
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            chain.proceed(chain.request()).also { response ->
+                if (response.request.url.encodedPath == "/res/v1/chat/completions") {
+                    auth.current = Credential.ApiKey(Provider.PARALLEL, "parallel-key")
+                }
+            }
+        }.build()
+
+        backend(client).ask(askRequest()).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            assertEquals(SearchException.Kind.UNAUTHORIZED, (awaitError() as SearchException).kind)
+        }
+        assertEquals(1, server.requestCount)
+        val chat = server.takeRequest()
+        assertEquals("/res/v1/chat/completions", chat.url.encodedPath)
+        assertEquals("test-key", chat.headers["X-Subscription-Token"])
+    }
+
+    @Test
+    fun invalidKeyOnChatRefreshesOnceThenFailsWhenRejectedAgain() = runTest {
+        auth.refreshed = Credential.ApiKey(Provider.BRAVE, "refreshed-key")
+        server.enqueue(errorResponse(422, invalidKeyBody))
+        server.enqueue(sseResponse(sseData(textChunk("recovered"))))
+
+        backend().ask(askRequest()).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            assertEquals(AnswerEvent.TextDelta("recovered"), awaitItem())
+            awaitComplete()
+        }
+
+        assertEquals(listOf(false, true), auth.calls)
+        assertEquals(2, server.requestCount)
+        val first = server.takeRequest()
+        assertEquals("/res/v1/chat/completions", first.url.encodedPath)
+        assertEquals("test-key", first.headers["X-Subscription-Token"])
+        val second = server.takeRequest()
+        assertEquals("/res/v1/chat/completions", second.url.encodedPath)
+        assertEquals("refreshed-key", second.headers["X-Subscription-Token"])
+
+        auth = FakeAuth()
+        server.enqueue(errorResponse(422, invalidKeyBody))
+        server.enqueue(errorResponse(422, invalidKeyBody))
+
+        backend().ask(askRequest()).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            val failure = awaitError() as SearchException
+            assertEquals(SearchException.Kind.UNAUTHORIZED, failure.kind)
+            assertEquals(
+                "Your Brave Search API key was rejected. Check it in Settings.",
+                failure.message,
+            )
+        }
+
+        assertEquals(listOf(false, true), auth.calls)
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test
+    fun nonBraveCredentialsFailWithoutARequest() = runTest {
+        val credentials = listOf(
+            Credential.ApiKey(Provider.EXA, "exa-key"),
+            Credential.Bearer(Provider.BRAVE, "oauth-token"),
+        )
+        for (credential in credentials) {
+            auth.current = credential
+            backend().ask(askRequest()).test {
+                assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+                val failure = awaitError() as SearchException
+                assertEquals(SearchException.Kind.UNAUTHORIZED, failure.kind)
+                assertTrue(failure.message!!.contains("Brave Search API key"))
+            }
+            try {
+                backend().discover(DiscoverTopic.TOP)
+                fail("expected SearchException")
+            } catch (error: SearchException) {
+                assertEquals(SearchException.Kind.UNAUTHORIZED, error.kind)
+            }
+        }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun httpErrorsMapToSearchExceptionKinds() = runTest {
+        val cases = listOf(
+            Triple(429, rateLimitedBody, SearchException.Kind.RATE_LIMITED),
+            Triple(402, quotaLimitedBody(402), SearchException.Kind.OUT_OF_CREDITS),
+            Triple(429, quotaLimitedBody(429), SearchException.Kind.OUT_OF_CREDITS),
+            Triple(500, serverErrorBody, SearchException.Kind.SERVER),
+            Triple(422, validationBody, SearchException.Kind.UNKNOWN),
+        )
+        for ((code, body, kind) in cases) {
+            server.enqueue(errorResponse(code, body))
+            backend().ask(askRequest()).test {
+                assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+                val failure = awaitError() as SearchException
+                assertEquals(kind, failure.kind)
+                if (kind == SearchException.Kind.UNKNOWN) {
+                    assertEquals("x", failure.message)
+                } else {
+                    assertTrue(failure.message!!.contains("Brave Search"))
+                }
+            }
+        }
+        assertEquals(cases.size, server.requestCount)
+    }
+
+    @Test
+    fun inStreamErrorAfterTextFailsWithMappedKind() = runTest {
+        server.enqueue(
+            sseResponse(
+                sseData(
+                    textChunk("partial"),
+                    """{"type":"ErrorResponse","error":{"status":500,"code":"INTERNAL_ERROR","detail":"boom"}}""",
+                ),
+            ),
+        )
+
+        backend().ask(askRequest()).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            assertEquals(AnswerEvent.TextDelta("partial"), awaitItem())
+            val failure = awaitError() as SearchException
+            assertEquals(SearchException.Kind.SERVER, failure.kind)
+            assertTrue(failure.message!!.contains("Brave Search"))
+        }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun connectionFailureIsANetworkError() = runTest {
+        val dead = MockWebServer().apply { start() }
+        val deadUrl = dead.url("/").toString()
+        dead.close()
+
+        backend(baseUrl = deadUrl).ask(askRequest()).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            val failure = awaitError() as SearchException
+            assertEquals(SearchException.Kind.NETWORK, failure.kind)
+            assertTrue(failure.message!!.contains("Brave Search"))
+        }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun cancellingMidStreamCancelsRequest() = runBlocking {
+        val release = CountDownLatch(1)
+        val first = sseData(textChunk("partial"))
+        val rest = sseData(textChunk("never"))
+        val body = object : MockResponseBody {
+            override val contentLength: Long = (first + rest).toByteArray().size.toLong()
+
+            override fun writeTo(sink: BufferedSink) {
+                sink.writeUtf8(first)
+                sink.flush()
+                release.await(10, TimeUnit.SECONDS)
+                try {
+                    sink.writeUtf8(rest)
+                    sink.flush()
+                } catch (_: IOException) {
+                    // The client cancels its request; the mock write may fail.
+                }
+            }
+        }
+        server.enqueue(sseResponse(body))
+
+        val received = CompletableDeferred<String>()
+        val job = launch(Dispatchers.Default) {
+            backend().ask(askRequest()).collect { event ->
+                if (event is AnswerEvent.TextDelta) received.complete(event.text)
+            }
+        }
+        try {
+            assertEquals("partial", withTimeout(5_000) { received.await() })
+            withTimeout(5_000) { job.cancelAndJoin() }
+        } finally {
+            release.countDown()
+        }
+        assertTrue(job.isCancelled)
+    }
+
+    @Test
+    fun discoverRequestsNewsAndMapsNewestFirst() = runTest {
+        server.enqueue(jsonResponse(newsBody))
+
+        val items = backend().discover(DiscoverTopic.TECH)
+
+        assertEquals(
+            listOf("Newest story", "Older & story", "Undated story"),
+            items.map { it.title },
+        )
+        assertEquals("https://news.example/newest", items[0].url)
+        assertEquals("Newest summary", items[0].summary)
+        assertEquals("https://imgs.search.brave.com/t2", items[0].image)
+        assertEquals("https://imgs.search.brave.com/f2", items[0].favicon)
+        assertEquals("2026-11-22T14:30:00.000Z", items[0].publishedDate)
+        assertEquals("Older summary", items[1].summary)
+        assertEquals("2026-11-20T08:00:00.000Z", items[1].publishedDate)
+        assertEquals("https://news.example/undated", items[2].url)
+        assertNull(items[2].publishedDate)
+
+        val recorded = server.takeRequest()
+        assertEquals("GET", recorded.method)
+        assertEquals("/res/v1/news/search", recorded.url.encodedPath)
+        assertEquals("test-key", recorded.headers["X-Subscription-Token"])
+        assertEquals("application/json", recorded.headers["Accept"])
+        assertEquals("technology and science news", recorded.url.queryParameter("q"))
+        assertEquals("20", recorded.url.queryParameter("count"))
+        assertEquals("false", recorded.url.queryParameter("spellcheck"))
+        val freshness = requireNotNull(recorded.url.queryParameter("freshness"))
+        assertTrue(Regex("""\d{4}-\d{2}-\d{2}to\d{4}-\d{2}-\d{2}""").matches(freshness))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun discoverPlanRefusalIsUnknownNotUnauthorized() = runTest {
+        server.enqueue(errorResponse(400, planRefusalBody))
+
+        try {
+            backend().discover(DiscoverTopic.TECH)
+            fail("expected SearchException")
+        } catch (error: SearchException) {
+            assertEquals(SearchException.Kind.UNKNOWN, error.kind)
+            assertTrue(error.message!!.contains("news search"))
+        }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun discoverInvalidKeyRefreshesThenFailsUnauthorized() = runTest {
+        auth.refreshed = Credential.ApiKey(Provider.BRAVE, "refreshed-key")
+        server.enqueue(errorResponse(422, invalidKeyBody))
+        server.enqueue(errorResponse(422, invalidKeyBody))
+
+        try {
+            backend().discover(DiscoverTopic.TOP)
+            fail("expected SearchException")
+        } catch (error: SearchException) {
+            assertEquals(SearchException.Kind.UNAUTHORIZED, error.kind)
+        }
+
+        assertEquals(listOf(false, true), auth.calls)
+        assertEquals(2, server.requestCount)
+        val first = server.takeRequest()
+        assertEquals("/res/v1/news/search", first.url.encodedPath)
+        assertEquals("test-key", first.headers["X-Subscription-Token"])
+        val second = server.takeRequest()
+        assertEquals("/res/v1/news/search", second.url.encodedPath)
+        assertEquals("refreshed-key", second.headers["X-Subscription-Token"])
+    }
+
+    private fun RecordedRequest.bodyJson(): JSONObject = JSONObject(requireNotNull(body).utf8())
+
+    private fun backend(
+        client: OkHttpClient = OkHttpClient(),
+        baseUrl: String = server.url("/").toString(),
+    ): BraveBackend = BraveBackend(
+        http = client,
+        json = Json {
+            ignoreUnknownKeys = true
+            explicitNulls = false
+        },
+        auth = auth,
+        baseUrl = baseUrl,
+    )
+
+    private fun askRequest(
+        query: String = "What is Brave?",
+        mode: SearchMode = SearchMode.SEARCH,
+        focus: Focus = Focus.WEB,
+        history: List<Turn> = emptyList(),
+    ) = AskRequest(query, history, mode, focus)
+
+    private fun turn(index: Int, query: String, answer: String) = Turn(
+        id = "turn-$index",
+        query = query,
+        mode = SearchMode.SEARCH,
+        focus = Focus.WEB,
+        createdAt = index.toLong(),
+        answer = answer,
+    )
+
+    private fun sseData(vararg payloads: String): String = buildString {
+        for (payload in payloads) append("data: ").append(payload).append("\n\n")
+    }
+
+    private fun textChunk(text: String): String =
+        """{"id":"c","object":"chat.completion.chunk","created":1,"model":"brave","choices":[{"index":0,"delta":{"role":"assistant","content":${JSONObject.quote(text)}},"finish_reason":null}]}"""
+
+    private fun citation(url: String, favicon: String? = null, snippet: String? = null): String {
+        val body = JSONObject()
+            .put("start_index", 0)
+            .put("end_index", 10)
+            .put("number", 1)
+            .put("url", url)
+        if (favicon != null) body.put("favicon", favicon)
+        if (snippet != null) body.put("snippet", snippet)
+        return "<citation>$body</citation>"
+    }
+
+    private fun sseResponse(body: String): MockResponse =
+        MockResponse.Builder()
+            .setHeader("Content-Type", "text/event-stream")
+            .body(body)
+            .build()
+
+    private fun sseResponse(body: MockResponseBody): MockResponse =
+        MockResponse.Builder()
+            .setHeader("Content-Type", "text/event-stream")
+            .body(body)
+            .build()
+
+    private fun jsonResponse(body: String, code: Int = 200): MockResponse =
+        MockResponse.Builder()
+            .code(code)
+            .setHeader("Content-Type", "application/json")
+            .body(body)
+            .build()
+
+    private fun errorResponse(code: Int, body: String): MockResponse = jsonResponse(body, code)
+
+    private fun quotaLimitedBody(status: Int): String =
+        """{"type":"ErrorResponse","error":{"id":"e","status":$status,"code":"QUOTA_LIMITED","detail":"Quota exceeded","meta":{}}}"""
+
+    private class FakeAuth(
+        var current: Credential? = Credential.ApiKey(Provider.BRAVE, "test-key"),
+        var refreshed: Credential? = null,
+    ) : AuthRepository {
+        val calls = mutableListOf<Boolean>()
+        override val state: StateFlow<AuthState> = MutableStateFlow(AuthState.SignedOut)
+
+        override suspend fun signInWithAccount(provider: Provider, activity: Activity): Session.Account =
+            error("unused")
+
+        override suspend fun signInWithApiKey(provider: Provider, key: String): Session.ApiKey =
+            error("unused")
+
+        override suspend fun signOut() = Unit
+
+        override suspend fun credential(forceRefresh: Boolean): Credential {
+            calls += forceRefresh
+            if (forceRefresh && refreshed != null) return refreshed!!
+            return current ?: throw SearchException(SearchException.Kind.UNAUTHORIZED, "Signed out")
+        }
+    }
+
+    private companion object {
+        private const val invalidKeyBody =
+            """{"type":"ErrorResponse","error":{"id":"e","status":422,"code":"SUBSCRIPTION_TOKEN_INVALID","detail":"The provided subscription token is invalid.","meta":{"component":"authentication"}}}"""
+
+        private const val planRefusalBody =
+            """{"type":"ErrorResponse","error":{"id":"e","status":400,"code":"OPTION_NOT_IN_PLAN","detail":"The option is not included in the plan.","meta":{"component":"authentication"}}}"""
+
+        private const val rateLimitedBody =
+            """{"type":"ErrorResponse","error":{"id":"e","status":429,"code":"RATE_LIMITED","detail":"Request rate limit exceeded for plan","meta":{"plan":"test"}}}"""
+
+        private const val serverErrorBody =
+            """{"type":"ErrorResponse","error":{"id":"e","status":500,"code":"INTERNAL_ERROR","detail":"boom","meta":{}}}"""
+
+        private const val validationBody =
+            """{"type":"ErrorResponse","error":{"id":"e","status":422,"code":"VALIDATION","detail":"x","meta":{}}}"""
+
+        private const val webSearchBody =
+            """{"type":"search","query":{"original":"What is Brave?","more_results_available":true},"web":{"type":"search","family_friendly":true,"results":[{"type":"search_result","title":"Brave search &amp; answers","url":"https://example.com/brave","description":"<strong>Brave</strong> is &amp; fast","page_age":"2026-11-20T08:00:00","meta_url":{"scheme":"https","netloc":"example.com","hostname":"example.com","favicon":"https://imgs.search.brave.com/favicon"},"thumbnail":{"src":"https://imgs.search.brave.com/thumb","original":"https://example.com/image.png","logo":false}},{"type":"search_result","title":"Second result","url":"https://example.org/second","description":"Another result","page_age":"2026-11-19T10:00:00","meta_url":{"favicon":"https://imgs.search.brave.com/favicon2"},"thumbnail":{"src":"https://imgs.search.brave.com/thumb2"}}]}}"""
+
+        private const val newsBody =
+            """{"type":"news","query":{"original":"technology and science news"},"results":[{"type":"news_result","title":"Undated story","url":"https://news.example/undated","description":"No date"},{"type":"news_result","title":"Older &amp; <strong>story</strong>","url":"https://news.example/older","description":"<b>Older</b> summary","age":"2 days ago","page_age":"2026-11-20T08:00:00","meta_url":{"favicon":"https://imgs.search.brave.com/f1"},"thumbnail":{"src":"https://imgs.search.brave.com/t1"}},{"type":"news_result","title":"Newest story","url":"https://news.example/newest","description":"Newest summary","page_age":"2026-11-22T14:30:00","meta_url":{"favicon":"https://imgs.search.brave.com/f2"},"thumbnail":{"src":"https://imgs.search.brave.com/t2"}},{"type":"news_result","title":"   ","url":"https://news.example/blank","page_age":"2026-11-22T16:00:00"}]}"""
+    }
+
+    @Test
+    fun emptyAnswerFailsInsteadOfCompleting() = runTest {
+        server.enqueue(sseResponse("data: [DONE]\n\n"))
+        backend().ask(askRequest()).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            val error = awaitError() as SearchException
+            assertEquals(SearchException.Kind.SERVER, error.kind)
+            assertEquals("Brave Search didn't return an answer. Try again.", error.message)
+        }
+    }
+
+    @Test
+    fun doneMarkerEndsAnswerWithoutWaitingForEof() = runBlocking {
+        val release = CountDownLatch(1)
+        server.enqueue(sseResponse(object : MockResponseBody {
+            override val contentLength = -1L
+            override fun writeTo(sink: BufferedSink) {
+                try {
+                    sink.writeUtf8(sseData(textChunk("answer"), "[DONE]"))
+                    sink.flush()
+                    release.await(5, TimeUnit.SECONDS)
+                } catch (_: IOException) { }
+            }
+        }))
+        val events = withTimeout(5_000) { backend().ask(askRequest()).toList() }
+        release.countDown()
+        assertEquals(listOf(AnswerEvent.Status("Searching the web"), AnswerEvent.TextDelta("answer")), events)
+    }
+
+}

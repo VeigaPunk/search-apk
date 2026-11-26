@@ -1,0 +1,231 @@
+package com.searchapk.app.data.threads
+
+import com.searchapk.app.core.AnswerEvent
+import com.searchapk.app.core.AskRequest
+import com.searchapk.app.core.SearchBackend
+import com.searchapk.app.core.SearchException
+import com.searchapk.app.core.Focus
+import com.searchapk.app.core.SearchMode
+import com.searchapk.app.core.SearchThread
+import com.searchapk.app.core.ThreadEngine
+import com.searchapk.app.core.ThreadRepository
+import com.searchapk.app.core.Turn
+import com.searchapk.app.core.TurnStatus
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/**
+ * Runs answers in [scope] (application scope) so they keep streaming when the screen changes.
+ *
+ * Each running turn has one job per thread. Backend events are applied to a local buffer; a
+ * writer persists the buffer at most every [flushIntervalMs], so a stream of tiny text deltas
+ * costs ~12 state updates per second while no text is lost: the final state is always written
+ * when the turn ends (COMPLETE, FAILED or STOPPED).
+ */
+class ThreadEngineImpl internal constructor(
+    private val threads: ThreadRepository,
+    private val backend: SearchBackend,
+    private val scope: CoroutineScope,
+    private val clock: () -> Long,
+    private val flushIntervalMs: Long,
+) : ThreadEngine {
+
+    constructor(threads: ThreadRepository, backend: SearchBackend, appScope: CoroutineScope) :
+        this(threads, backend, appScope, System::currentTimeMillis, FLUSH_INTERVAL_MS)
+
+    private val jobs = ConcurrentHashMap<String, Job>()
+
+    /** Serialises read-modify-write of threads so concurrent turns never overwrite each other. */
+    private val writeLock = Mutex()
+
+    override suspend fun ask(threadId: String?, query: String, mode: SearchMode, focus: Focus): String {
+        val text = query.trim()
+        require(text.isNotEmpty()) { "Query is blank" }
+        if (threadId != null) jobs[threadId]?.cancelAndJoin()
+
+        val now = clock()
+        val turn = Turn(
+            id = UUID.randomUUID().toString(),
+            query = text,
+            mode = mode,
+            focus = focus,
+            createdAt = now,
+            status = TurnStatus.STREAMING,
+        )
+        val thread = writeLock.withLock {
+            val existing = threadId?.let(::find)
+            val updated = if (existing != null) {
+                existing.copy(turns = existing.turns + turn, updatedAt = now)
+            } else {
+                if (threadId != null) throw SearchException(SearchException.Kind.UNKNOWN, "This thread no longer exists.")
+                SearchThread(
+                    id = UUID.randomUUID().toString(),
+                    title = titleFor(text),
+                    turns = listOf(turn),
+                    createdAt = now,
+                    updatedAt = now,
+                )
+            }
+            threads.upsert(updated)
+            updated
+        }
+        run(thread.id, turn, history = thread.turns.dropLast(1))
+        return thread.id
+    }
+
+    override fun stop(threadId: String) {
+        jobs[threadId]?.cancel()
+    }
+
+    override suspend fun retry(threadId: String, turnId: String) {
+        jobs[threadId]?.cancelAndJoin()
+        val (turn, history) = writeLock.withLock {
+            val thread = find(threadId) ?: return
+            val index = thread.turns.indexOfFirst { it.id == turnId }
+            if (index < 0) return
+            val reset = thread.turns[index].copy(
+                answer = "",
+                sources = emptyList(),
+                related = emptyList(),
+                status = TurnStatus.STREAMING,
+                statusMessage = null,
+                error = null,
+            )
+            threads.upsert(
+                thread.copy(
+                    turns = thread.turns.toMutableList().also { it[index] = reset },
+                    updatedAt = clock(),
+                ),
+            )
+            reset to thread.turns.take(index)
+        }
+        run(threadId, turn, history)
+    }
+
+    @OptIn(DelicateCoroutinesApi::class)
+    private fun run(threadId: String, turn: Turn, history: List<Turn>) {
+        val buffer = TurnBuffer(turn)
+        // ATOMIC: even if stop() lands before the job is dispatched, the body runs and marks the turn STOPPED.
+        val job = scope.launch(start = CoroutineStart.ATOMIC) {
+            val turnJob = this
+            val final = try {
+                coroutineScope {
+                    // Deleting the thread ends its answer even without stop(): no more network, no more writes.
+                    val deletion = launch {
+                        threads.threads.first { list -> list.none { it.id == threadId } }
+                        turnJob.cancel(ThreadDeleted())
+                    }
+                    val writer = launch {
+                        buffer.changes.filter { it > 0 }.collect {
+                            if (!persist(threadId, buffer.snapshot())) turnJob.cancel(ThreadDeleted())
+                            delay(flushIntervalMs)
+                        }
+                    }
+                    backend.ask(AskRequest(turn.query, history, turn.mode, turn.focus)).collect(buffer::apply)
+                    writer.cancel()
+                    deletion.cancel()
+                }
+                buffer.snapshot().copy(status = TurnStatus.COMPLETE, statusMessage = null)
+            } catch (e: CancellationException) {
+                withContext(NonCancellable) {
+                    persist(threadId, buffer.snapshot().copy(status = TurnStatus.STOPPED, statusMessage = null))
+                }
+                throw e
+            } catch (e: SearchException) {
+                buffer.snapshot().copy(status = TurnStatus.FAILED, statusMessage = null, error = e.message)
+            } catch (e: Exception) {
+                buffer.snapshot().copy(status = TurnStatus.FAILED, statusMessage = null, error = GENERIC_ERROR)
+            }
+            // The answer is finished: a stop() arriving now must not leave the turn STREAMING.
+            withContext(NonCancellable) { persist(threadId, final) }
+        }
+        jobs[threadId] = job
+        job.invokeOnCompletion { jobs.remove(threadId, job) }
+    }
+
+    /** Replaces the turn in its thread. False when the thread was deleted meanwhile. */
+    private suspend fun persist(threadId: String, turn: Turn): Boolean = writeLock.withLock {
+        val thread = find(threadId) ?: return false
+        val index = thread.turns.indexOfFirst { it.id == turn.id }
+        if (index < 0) return false
+        threads.upsert(
+            thread.copy(
+                turns = thread.turns.toMutableList().also { it[index] = turn },
+                updatedAt = clock(),
+            ),
+        )
+        true
+    }
+
+    private fun find(threadId: String): SearchThread? = threads.threads.value.firstOrNull { it.id == threadId }
+
+    /**
+     * Accumulates backend events for one turn. Text deltas are appended to a builder and only
+     * folded into an immutable [Turn] when a snapshot is taken, so a long answer is not copied
+     * on every delta.
+     */
+    private class TurnBuffer(initial: Turn) {
+        private val lock = Any()
+        private var turn = initial
+        private val pending = StringBuilder()
+
+        /** Bumped on every applied event; the writer collects it (conflated). */
+        val changes = MutableStateFlow(0L)
+
+        fun apply(event: AnswerEvent) {
+            synchronized(lock) {
+                when (event) {
+                    is AnswerEvent.Status -> turn = turn.copy(statusMessage = event.message)
+                    is AnswerEvent.Sources -> turn = turn.copy(sources = event.sources)
+                    is AnswerEvent.TextDelta -> pending.append(event.text)
+                    is AnswerEvent.Related -> turn = turn.copy(related = event.questions)
+                }
+            }
+            changes.update { it + 1 }
+        }
+
+        fun snapshot(): Turn = synchronized(lock) {
+            if (pending.isNotEmpty()) {
+                turn = turn.copy(answer = turn.answer + pending)
+                pending.setLength(0)
+            }
+            turn
+        }
+    }
+
+    private class ThreadDeleted : CancellationException("Thread deleted while answering")
+
+    internal companion object {
+        const val FLUSH_INTERVAL_MS = 80L
+        const val GENERIC_ERROR = "Something went wrong while answering. Try again."
+        private const val TITLE_MAX = 80
+
+        /** One line, at most [TITLE_MAX] characters, cut at a word boundary when possible. */
+        fun titleFor(query: String): String {
+            val line = query.trim().replace(Regex("""\s+"""), " ")
+            if (line.length <= TITLE_MAX) return line
+            val cut = line.take(TITLE_MAX - 1)
+            val space = cut.lastIndexOf(' ')
+            val head = if (space >= TITLE_MAX / 2) cut.substring(0, space) else cut
+            return head.trimEnd(' ', ',', ';', ':', '-', '.') + "…"
+        }
+    }
+}

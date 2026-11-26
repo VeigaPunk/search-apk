@@ -1,0 +1,255 @@
+package com.searchapk.app.data.threads
+
+import android.content.Context
+import android.util.Log
+import com.searchapk.app.core.SearchThread
+import com.searchapk.app.core.ThreadRepository
+import com.searchapk.app.core.TurnStatus
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.StandardCopyOption
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/**
+ * All threads live in memory as a [StateFlow] and are mirrored to one JSON file in app-private
+ * storage.
+ *
+ * Writes are coalesced: [upsert] updates memory at once and signals a writer that saves the latest
+ * snapshot, then waits [writeIntervalMs] before saving again, so a streaming answer costs a few
+ * writes per second at most and the last change is always written. Each save goes to a temp file
+ * that is fsynced and renamed over the real one, so a crash never leaves a half-written file.
+ */
+class ThreadRepositoryImpl internal constructor(
+    private val file: File,
+    private val json: Json,
+    scope: CoroutineScope,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val writeIntervalMs: Long = WRITE_INTERVAL_MS,
+    // Malformed bytes decode to replacement characters and then fail as JSON, so a damaged file is quarantined.
+    private val readStore: (File) -> String = { String(Files.readAllBytes(it.toPath())) },
+) : ThreadRepository {
+
+    constructor(context: Context, json: Json, appScope: CoroutineScope) :
+        this(File(context.filesDir, FILE_NAME), json, appScope)
+
+    private val state = MutableStateFlow<List<SearchThread>>(emptyList())
+    override val threads: StateFlow<List<SearchThread>> = state.asStateFlow()
+
+    /** Completes after the initial load attempt, even if the file is temporarily unreadable. */
+    private val loaded = CompletableDeferred<Unit>()
+    private val dirty = Channel<Unit>(Channel.CONFLATED)
+    private val fileLock = Mutex()
+
+    @Volatile private var needsReload = true
+
+    /**
+     * Ids deleted in this process. Deletion is final: an upsert racing a delete (a turn finishing
+     * as the user deletes its thread) must never bring the thread back. Guarded by [mutationLock].
+     */
+    private val deleted = HashSet<String>()
+    private val mutationLock = Any()
+
+    init {
+        scope.launch(io) {
+            try {
+                fileLock.withLock { load() }
+            } catch (e: IOException) {
+                Log.w(TAG, "Could not load threads; retaining the original store", e)
+            }
+            loaded.complete(Unit)
+            while (true) {
+                dirty.receive()
+                write()
+                delay(writeIntervalMs)
+            }
+        }
+    }
+
+    override fun thread(id: String): Flow<SearchThread?> = flow {
+        loaded.await()
+        emitAll(state.map { list -> list.firstOrNull { it.id == id } })
+    }.distinctUntilChanged()
+
+    override suspend fun upsert(thread: SearchThread) {
+        awaitWritable()
+        synchronized(mutationLock) {
+            if (thread.id in deleted) return
+            state.update { list -> sorted(list.filterNot { it.id == thread.id } + thread) }
+        }
+        dirty.trySend(Unit)
+    }
+
+    override suspend fun delete(id: String) {
+        awaitWritable()
+        synchronized(mutationLock) {
+            deleted += id
+            state.update { list -> list.filterNot { it.id == id } }
+        }
+        dirty.trySend(Unit)
+    }
+
+    override suspend fun clear() {
+        loaded.await()
+        withContext(io) {
+            fileLock.withLock {
+                synchronized(mutationLock) {
+                    state.value.mapTo(deleted) { it.id }
+                    state.value = emptyList()
+                }
+                needsReload = false
+                try {
+                    deleteQuarantines()
+                    writeSnapshot(emptyList())
+                } catch (e: IOException) {
+                    // Memory is already empty; the writer retries the empty snapshot.
+                    Log.w(TAG, "Could not clear stored threads", e)
+                    dirty.trySend(Unit)
+                }
+            }
+        }
+    }
+
+    /** Writes the current snapshot now, bypassing the coalescing delay. */
+    internal suspend fun flush() {
+        awaitWritable()
+        write()
+    }
+
+    /**
+     * Retries a failed load before a mutation. While the store stays unreadable the mutation is kept
+     * in memory only: [write] skips the file, so an existing library is never overwritten unread.
+     */
+    private suspend fun awaitWritable() {
+        loaded.await()
+        if (needsReload) withContext(io) {
+            fileLock.withLock {
+                if (needsReload) {
+                    try {
+                        load()
+                    } catch (e: IOException) {
+                        Log.w(TAG, "Thread store still unreadable; keeping changes in memory", e)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Called under [fileLock]. Only a successful load or an explicit clear enables writes. */
+    private fun load() {
+        tempFile().delete()
+        val text = try {
+            readStore(file)
+        } catch (_: NoSuchFileException) {
+            null // A new library, not an existing library we failed to read.
+        }
+        val stored = if (text == null) emptyList() else try {
+            json.decodeFromString(Store.serializer(), text).threads
+        } catch (e: IllegalArgumentException) {
+            // kotlinx.serialization's SerializationException is an IllegalArgumentException.
+            quarantine(e)
+            emptyList()
+        }
+        val repaired = stored.map { it.withoutStreamingTurns() }
+        // Threads changed while the store was unreadable are newer than their stored copies.
+        val merged = synchronized(mutationLock) {
+            val memory = state.value
+            val next = sorted(memory + repaired.filter { kept -> kept.id !in deleted && memory.none { it.id == kept.id } })
+            state.value = next
+            next
+        }
+        needsReload = false
+        if (merged != stored) dirty.trySend(Unit)
+    }
+
+    /** A failed move leaves the active file in place and propagates to the load guard. */
+    private fun quarantine(cause: IllegalArgumentException) {
+        val aside = File(file.parentFile, "${quarantinePrefix()}${System.currentTimeMillis()}.json")
+        Files.move(file.toPath(), aside.toPath())
+        Log.w(TAG, "Malformed thread store kept as ${aside.name}", cause)
+    }
+
+    private fun quarantinePrefix() = "${file.nameWithoutExtension}.corrupt-"
+
+    /** Only a full clear discards recovery copies. Called under [fileLock]. */
+    private fun deleteQuarantines() {
+        val directory = file.toPath().resolveSibling(".")
+        if (Files.notExists(directory)) return
+        val name = Regex("${Regex.escape(quarantinePrefix())}-?[0-9]+\\.json")
+        Files.newDirectoryStream(directory).use { entries ->
+            for (entry in entries) {
+                if (name.matches(entry.fileName.toString()) && Files.isRegularFile(entry)) Files.delete(entry)
+            }
+        }
+    }
+
+    private suspend fun write() = withContext(io) {
+        fileLock.withLock {
+            if (needsReload) return@withLock
+            try {
+                writeSnapshot(state.value)
+            } catch (e: IOException) {
+                // Memory stays authoritative; the next change retries the write.
+                Log.w(TAG, "Could not save threads", e)
+            }
+        }
+    }
+
+    /** The caller holds [fileLock]. */
+    private fun writeSnapshot(threads: List<SearchThread>) {
+        file.parentFile?.mkdirs()
+        val tmp = tempFile()
+        FileOutputStream(tmp).use { out ->
+            out.write(json.encodeToString(Store.serializer(), Store(threads = threads)).toByteArray())
+            out.fd.sync()
+        }
+        Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    private fun tempFile() = File(file.parentFile, "${file.name}.tmp")
+
+    @Serializable
+    private data class Store(val version: Int = 1, val threads: List<SearchThread>)
+
+    internal companion object {
+        const val FILE_NAME = "threads.json"
+        private const val TAG = "ThreadRepository"
+        private const val WRITE_INTERVAL_MS = 400L
+
+        private fun sorted(threads: List<SearchThread>) = threads.sortedByDescending { it.updatedAt }
+
+        /** A turn still streaming when the process died can never finish: show it as stopped. */
+        private fun SearchThread.withoutStreamingTurns(): SearchThread =
+            if (turns.none { it.status == TurnStatus.STREAMING }) {
+                this
+            } else {
+                copy(
+                    turns = turns.map {
+                        if (it.status == TurnStatus.STREAMING) it.copy(status = TurnStatus.STOPPED, statusMessage = null) else it
+                    },
+                )
+            }
+    }
+}

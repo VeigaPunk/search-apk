@@ -1,0 +1,266 @@
+package com.searchapk.app.ui.home
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.searchapk.app.AppContainer
+import com.searchapk.app.core.AuthState
+import com.searchapk.app.core.Focus
+import com.searchapk.app.core.Provider
+import com.searchapk.app.core.SearchMode
+import com.searchapk.app.core.Session
+import com.searchapk.app.core.ThemeMode
+import com.searchapk.app.ui.components.AppWordmark
+import com.searchapk.app.ui.components.AskBar
+import com.searchapk.app.ui.components.ErrorNotice
+import com.searchapk.app.ui.theme.AppTheme
+
+@Composable
+fun HomeScreen(container: AppContainer, onOpenThread: (String) -> Unit, onOpenSettings: () -> Unit) {
+    val viewModel = viewModel { HomeViewModel(container.engine, container.settings) }
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val auth by container.auth.state.collectAsStateWithLifecycle()
+    // A fresh hand on each new visit, but the same order after configuration changes.
+    val suggestions = rememberSaveable { HomeSuggestions.shuffled().map { it.text } }
+        .mapNotNull { text -> HomeSuggestions.firstOrNull { it.text == text } }
+
+    val openThread by rememberUpdatedState(onOpenThread)
+    LaunchedEffect(viewModel) { viewModel.openThread.collect { openThread(it) } }
+
+    HomeContent(
+        state = state,
+        query = viewModel.query,
+        auth = auth,
+        suggestions = suggestions,
+        onQueryChange = viewModel::onQueryChange,
+        onSubmit = viewModel::submit,
+        onSuggestion = viewModel::submitSuggestion,
+        onModeChange = viewModel::onModeChange,
+        onFocusChange = viewModel::onFocusChange,
+        onAccount = onOpenSettings,
+    )
+}
+
+private const val TAGLINE = "Answers from the live web, with sources."
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HomeContent(
+    state: HomeUiState,
+    query: String,
+    auth: AuthState,
+    suggestions: List<Suggestion>,
+    onQueryChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onSuggestion: (String) -> Unit,
+    onModeChange: (SearchMode) -> Unit,
+    onFocusChange: (Focus) -> Unit,
+    onAccount: () -> Unit,
+    imeVisible: Boolean = WindowInsets.isImeVisible,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Height of the tab's content area before the keyboard takes its share.
+        val suggestionCount = if (maxHeight < 560.dp) 3 else 4
+        Column(Modifier.fillMaxSize().imePadding()) {
+            Row(
+                Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AccountButton(auth, onClick = onAccount)
+            }
+
+            HomeHero(Modifier.weight(1f).fillMaxWidth())
+
+            AnimatedVisibility(
+                visible = query.isEmpty() && !imeVisible,
+                enter = fadeIn(tween(200)) + expandVertically(tween(220)),
+                exit = fadeOut(tween(120)) + shrinkVertically(tween(180)),
+            ) {
+                SuggestionList(
+                    suggestions = suggestions.take(suggestionCount),
+                    enabled = !state.submitting,
+                    onSuggestion = onSuggestion,
+                )
+            }
+
+            state.error?.let { message ->
+                ErrorNotice(
+                    message,
+                    Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                    actionLabel = "Retry",
+                    onAction = onSubmit,
+                )
+            }
+
+            AskBar(
+                value = query,
+                onValueChange = onQueryChange,
+                onSubmit = onSubmit,
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp),
+                mode = state.mode,
+                onModeChange = onModeChange,
+                focus = state.focus,
+                onFocusChange = onFocusChange,
+            )
+        }
+    }
+}
+
+private enum class HeroSize { FULL, COMPACT, HIDDEN }
+
+/** Wordmark and tagline centred in whatever height is left; steps down as the keyboard takes room. */
+@Composable
+private fun HomeHero(modifier: Modifier) {
+    val colors = AppTheme.colors
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        val size = when {
+            maxHeight >= 132.dp -> HeroSize.FULL
+            maxHeight >= 52.dp -> HeroSize.COMPACT
+            else -> HeroSize.HIDDEN
+        }
+        AnimatedContent(
+            targetState = size,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+            contentAlignment = Alignment.Center,
+            label = "home-hero",
+        ) { target ->
+            when (target) {
+                HeroSize.FULL -> Column(
+                    Modifier.padding(horizontal = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    AppWordmark(height = 44.dp)
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        TAGLINE,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textMuted,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                HeroSize.COMPACT -> AppWordmark(height = 28.dp)
+                HeroSize.HIDDEN -> Spacer(Modifier)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SuggestionList(suggestions: List<Suggestion>, enabled: Boolean, onSuggestion: (String) -> Unit) {
+    val colors = AppTheme.colors
+    Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+        Text(
+            "Try asking",
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.textSubtle,
+            modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 4.dp),
+        )
+        suggestions.forEach { suggestion ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = enabled, role = Role.Button, onClickLabel = "Ask") { onSuggestion(suggestion.text) }
+                    .padding(horizontal = 24.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(suggestion.icon, contentDescription = null, tint = colors.textSubtle, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(14.dp))
+                Text(
+                    suggestion.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomePreview(
+    theme: ThemeMode,
+    state: HomeUiState = HomeUiState(mode = SearchMode.SEARCH),
+    query: String = "",
+    auth: AuthState = AuthState.SignedIn(Session.Account(Provider.EXA, "Ada Lovelace", "ada@example.com", null)),
+    imeVisible: Boolean = false,
+) {
+    AppTheme(theme) {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            HomeContent(
+                state = state,
+                query = query,
+                auth = auth,
+                suggestions = HomeSuggestions,
+                onQueryChange = {},
+                onSubmit = {},
+                onSuggestion = {},
+                onModeChange = {},
+                onFocusChange = {},
+                onAccount = {},
+                imeVisible = imeVisible,
+            )
+        }
+    }
+}
+
+@Preview(name = "Home · light", widthDp = 390, heightDp = 720)
+@Composable
+private fun HomeLightPreview() = HomePreview(ThemeMode.LIGHT)
+
+@Preview(name = "Home · dark, API key", widthDp = 390, heightDp = 720)
+@Composable
+private fun HomeDarkPreview() = HomePreview(ThemeMode.DARK, auth = AuthState.SignedIn(Session.ApiKey(Provider.EXA, "…9f2c")))
+
+@Preview(name = "Home · failed ask", widthDp = 390, heightDp = 720)
+@Composable
+private fun HomeErrorPreview() = HomePreview(
+    ThemeMode.LIGHT,
+    state = HomeUiState(mode = SearchMode.PRO, error = "This key is out of credits. Add credits to keep searching."),
+    query = "How do large language models actually work?",
+)
+
+@Preview(name = "Home · small screen, keyboard open", widthDp = 360, heightDp = 300)
+@Composable
+private fun HomeKeyboardPreview() = HomePreview(ThemeMode.DARK, query = "Best hikes near", imeVisible = true)

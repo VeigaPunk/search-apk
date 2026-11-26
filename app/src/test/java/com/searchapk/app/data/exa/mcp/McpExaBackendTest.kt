@@ -1,0 +1,452 @@
+package com.searchapk.app.data.exa.mcp
+
+import app.cash.turbine.test
+import com.searchapk.app.core.AnswerEvent
+import com.searchapk.app.core.AskRequest
+import com.searchapk.app.core.Credential
+import com.searchapk.app.core.Provider
+import com.searchapk.app.core.DiscoverTopic
+import com.searchapk.app.core.SearchException
+import com.searchapk.app.core.Focus
+import com.searchapk.app.core.SearchMode
+import com.searchapk.app.core.Source
+import com.searchapk.app.core.Turn
+import com.searchapk.app.core.TurnStatus
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.jsonObject
+import mockwebserver3.MockResponse
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class McpExaBackendTest {
+    private val server = FakeMcpServer()
+    private val auth = FakeAuth()
+    private val clock = Clock.fixed(Instant.parse("2026-11-21T23:30:00Z"), ZoneOffset.UTC)
+    private val question = AskRequest("How do lithium-ion batteries degrade over time?", emptyList(), SearchMode.SEARCH, Focus.WEB)
+
+    private fun backend() = McpExaBackend(
+        OkHttpClient(),
+        testJson,
+        server.endpoint,
+        bearerTokens(auth),
+        statusInterval = 50.milliseconds,
+        pollInterval = 10.milliseconds,
+        clock = clock,
+    )
+
+    private fun scriptSearch() = server.onTool(WEB_SEARCH, { server.result(it, McpFixtures.WEB_SEARCH_RESULT) })
+
+    private fun scriptAgentCompletesAfterOnePoll() = server.onTool(
+        AGENT_RUN,
+        { rpc ->
+            val notifications = testJson.parseToJsonElement(McpFixtures.AGENT_PROGRESS_NOTIFICATIONS).asArray!!.map { it.toString() }
+            server.result(rpc, McpFixtures.AGENT_RUNNING_RESULT, notifications)
+        },
+        { server.result(it, McpFixtures.AGENT_COMPLETED_RESULT) },
+    )
+
+    @After
+    fun tearDown() = server.close()
+
+    @Test
+    fun askSearchesFirstThenWaitsOnTheAgentRunAndEmitsItsAnswer() = runTest {
+        scriptSearch()
+        scriptAgentCompletesAfterOnePoll()
+
+        val events = backend().ask(question).toList()
+
+        assertEquals(AnswerEvent.Status("Searching the web"), events[0])
+        val searchSources = (events[1] as AnswerEvent.Sources).sources
+        assertEquals(4, searchSources.size)
+        assertEquals(AnswerEvent.Status("Reading 4 sources"), events[2])
+        // The Agent's progress notifications ("… 2 sources …") move the status line.
+        assertTrue(events.contains(AnswerEvent.Status("Reading 2 sources")))
+
+        val tail = events.dropWhile { it !is AnswerEvent.Sources || it.sources == searchSources }
+        val agentSources = (tail.first() as AnswerEvent.Sources).sources
+        assertEquals(
+            listOf(
+                "https://pubs.rsc.org/cp/article/23/14/8200/720730/Lithium-ion-battery-degradation-what-you-need-to",
+                "https://faraday.ac.uk/wp-content/uploads/2021/04/Faraday_Insights_10_web_FINAL.pdf",
+                "https://batteryuniversity.com/article/bu-808-how-to-prolong-lithium-based-batteries",
+            ),
+            agentSources.map { it.url },
+        )
+        // A cited page that the search also found keeps the search's date, author and snippet.
+        assertEquals("2021-03-22T04:35:52.000Z", agentSources[0].publishedDate)
+        assertNotNull(agentSources[0].snippet)
+        assertNull(agentSources[2].publishedDate)
+
+        val text = tail.drop(1).takeWhile { it is AnswerEvent.TextDelta }.map { (it as AnswerEvent.TextDelta).text }
+        assertEquals(5, text.size)
+        assertEquals(
+            "Lithium-ion batteries degrade through a few coupled mechanisms [1].\n\n## Main mechanisms\n\n" +
+                "- **SEI growth** consumes cyclable lithium [1][2].\n- **Lithium plating** at low temperature or fast charge [1].\n\n" +
+                "## What speeds it up\n\nHeat, high state of charge and fast charging [3].",
+            text.joinToString(""),
+        )
+        assertEquals(
+            AnswerEvent.Related(
+                listOf(
+                    "How can I slow down battery degradation on my phone?",
+                    "What is lithium plating and why is it dangerous?",
+                    "Do solid-state batteries degrade less?",
+                ),
+            ),
+            events.last(),
+        )
+
+        val (create, resume) = server.toolCalls(AGENT_RUN)
+        val createArgs = create.arguments!!
+        assertEquals("How do lithium-ion batteries degrade over time?", createArgs["query"].asString)
+        assertEquals("low", createArgs["effort"].asString)
+        assertEquals(setOf("answer", "sources", "relatedQuestions"), createArgs["outputSchema"]!!.jsonObject["properties"]!!.jsonObject.keys)
+        assertNotNull(create.params!!["_meta"].asObject!!["progressToken"])
+        assertEquals(mapOf("runId" to "agent_run_01kfx3q9d2e8v7w6t5s4r3p2n1"), resume.arguments!!.mapValues { it.value.asString })
+    }
+
+    @Test
+    fun handshakeOpensOneSessionAndReusesItsHeaders() = runTest {
+        scriptSearch()
+        scriptAgentCompletesAfterOnePoll()
+        val backend = backend()
+
+        backend.ask(question).toList()
+        backend.ask(question).toList()
+
+        val initialize = server.calls("initialize").single().params!!
+        assertEquals("searchapk", initialize["clientInfo"].asObject?.get("name").asString)
+        assertEquals("2025-11-25", initialize["protocolVersion"].asString)
+        assertEquals(1, server.calls("notifications/initialized").size)
+        assertEquals(1, server.calls("tools/list").size)
+        server.received.drop(1).forEach { rpc ->
+            assertEquals("session-1", rpc.headers["Mcp-Session-Id"])
+            // The server answered initialize with 2025-06-18; later requests use the negotiated version.
+            assertEquals("2025-06-18", rpc.headers["MCP-Protocol-Version"])
+        }
+        server.received.forEach { assertEquals("Bearer token-1", it.headers["Authorization"]) }
+        assertTrue(server.received.all { it.headers["Accept"] == "application/json, text/event-stream" })
+    }
+
+    @Test
+    fun plainJsonRepliesWorkLikeSse() = runTest {
+        server.jsonReplies = true
+        scriptSearch()
+        scriptAgentCompletesAfterOnePoll()
+
+        val events = backend().ask(question).toList()
+
+        assertEquals(4, (events[1] as AnswerEvent.Sources).sources.size)
+        assertTrue(events.last() is AnswerEvent.Related)
+    }
+
+    @Test
+    fun sseReplyIsPickedByIdAmongOtherEvents() = runTest {
+        server.intercept = { rpc ->
+            if (rpc.method == "tools/list") {
+                val events = listOf(
+                    """{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}""",
+                    """{"result":{"tools":[]},"jsonrpc":"2.0","id":999}""",
+                    """{"result":${McpFixtures.TOOLS_LIST_OAUTH_RESULT},"jsonrpc":"2.0","id":${rpc.id}}""",
+                ).joinToString("") { "event: message\nid: 1\ndata: $it\n\n" }
+                MockResponse.Builder().setHeader("Content-Type", "text/event-stream").body(": keep-alive\n\n$events").build()
+            } else {
+                null
+            }
+        }
+        scriptSearch()
+        scriptAgentCompletesAfterOnePoll()
+
+        assertTrue(backend().ask(question).toList().last() is AnswerEvent.Related)
+    }
+
+    @Test
+    fun followUpCarriesTheConversationIntoSearchAndAgent() = runTest {
+        scriptSearch()
+        scriptAgentCompletesAfterOnePoll()
+        val earlier = Turn(
+            id = "t1",
+            query = "Who is the CEO of OpenAI?",
+            mode = SearchMode.SEARCH,
+            focus = Focus.WEB,
+            createdAt = 0,
+            answer = "Sam Altman is the CEO of OpenAI [1]. " + "He co-founded the company in 2015. ".repeat(30),
+            sources = listOf(Source("https://example.org", "Profile")),
+            status = TurnStatus.COMPLETE,
+        )
+
+        backend().ask(AskRequest("How old is he?", listOf(earlier), SearchMode.FAST, Focus.NEWS)).toList()
+
+        val search = server.toolCalls(WEB_SEARCH).single().arguments!!
+        assertEquals("Who is the CEO of OpenAI? How old is he?", search["query"].asString)
+        assertTrue(search["objective"].asString!!.contains("\"Who is the CEO of OpenAI?\""))
+        val agent = server.toolCalls(AGENT_RUN).first().arguments!!
+        val query = agent["query"].asString!!
+        assertTrue(query.startsWith("Conversation so far (oldest first):\nUser: Who is the CEO of OpenAI?\nAssistant: Sam Altman is the CEO of OpenAI."))
+        assertTrue(query.endsWith("…\n\nFollow-up question: How old is he?"))
+        assertEquals("minimal", agent["effort"].asString)
+        assertTrue(agent["systemPrompt"].asString!!.contains("recent reporting"))
+        assertTrue(agent["systemPrompt"].asString!!.contains(com.searchapk.app.data.AnswerLanguage.RULE))
+        assertTrue(agent["systemPrompt"].asString!!.contains(com.searchapk.app.data.AnswerLanguage.RELATED_RULE))
+    }
+
+    @Test
+    fun followUpKeepsLiteralMarkersAndNumericLinks() {
+        val earlier = Turn(
+            id = "cited", query = "Example?", mode = SearchMode.SEARCH, focus = Focus.WEB, createdAt = 0,
+            answer = "Fact [1]. items[0] `items[1]` [1](https://example.org) [2]\n\n~~~\nitems[1]\n~~~",
+            sources = listOf(Source("https://example.org", "Example")),
+        )
+        val unsourced = earlier.copy(id = "unsourced", answer = "Keep [1].", sources = emptyList())
+        val query = Requests.agentQuery(question.copy(history = listOf(earlier, unsourced)))
+
+        assertTrue(query.contains("Assistant: Fact. items[0] `items[1]` [1](https://example.org) [2] ~~~ items[1] ~~~\n"))
+        assertTrue(query.contains("Assistant: Keep [1].\n"))
+    }
+
+    @Test
+    fun agentWithoutSystemPromptStillGetsLanguageRules() = runTest {
+        server.toolsList = McpFixtures.TOOLS_LIST_OAUTH_RESULT.replace("\"systemPrompt\":", "\"removedPrompt\":")
+        scriptSearch()
+        scriptAgentCompletesAfterOnePoll()
+
+        backend().ask(question).toList()
+
+        val agent = server.toolCalls(AGENT_RUN).first().arguments!!
+        assertFalse(agent.containsKey("systemPrompt"))
+        assertTrue(agent["query"].asString!!.endsWith(
+            com.searchapk.app.data.AnswerLanguage.RULE + " " + com.searchapk.app.data.AnswerLanguage.RELATED_RULE,
+        ))
+    }
+
+    @Test
+    fun missingAgentFailsAfterTheSourcesWereShown() = runTest {
+        server.toolsList = McpFixtures.TOOLS_LIST_KEYLESS_RESULT
+        scriptSearch()
+
+        backend().ask(question).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            assertEquals(4, (awaitItem() as AnswerEvent.Sources).sources.size)
+            val error = awaitError() as SearchException
+            assertEquals(SearchException.Kind.UNAUTHORIZED, error.kind)
+            assertEquals("Exa Agent is not available for this account.", error.message)
+        }
+        assertTrue(server.toolCalls(AGENT_RUN).isEmpty())
+    }
+
+    @Test
+    fun toolErrorResultBecomesSearchException() = runTest {
+        server.onTool(WEB_SEARCH, { server.result(it, McpFixtures.INVALID_KEY_TOOL_RESULT) })
+
+        backend().ask(question).test {
+            awaitItem()
+            val error = awaitError() as SearchException
+            assertEquals(SearchException.Kind.UNAUTHORIZED, error.kind)
+            assertEquals("Your Exa session expired. Sign in again.", error.message)
+        }
+    }
+
+    @Test
+    fun keylessRateLimitResultBecomesRateLimited() = runTest {
+        val limited = """{"content":[{"type":"text","text":"You've hit Exa's free MCP rate limit."}],"isError":true,"_meta":{"ai.exa/rateLimited":true}}"""
+        server.onTool(ADVANCED_SEARCH, { server.result(it, limited) })
+
+        val error = runCatching { backend().discover(DiscoverTopic.TOP) }.exceptionOrNull() as SearchException
+        assertEquals(SearchException.Kind.RATE_LIMITED, error.kind)
+    }
+
+    @Test
+    fun failedAgentRunReportsItsReason() = runTest {
+        scriptSearch()
+        server.onTool(AGENT_RUN, { server.result(it, McpFixtures.AGENT_FAILED_RESULT) })
+
+        val error = runCatching { backend().ask(question).toList() }.exceptionOrNull() as SearchException
+        assertEquals(SearchException.Kind.RATE_LIMITED, error.kind)
+        assertEquals("Too many Exa Agent runs are active on your account. Wait for one to finish, then try again.", error.message)
+    }
+
+    @Test
+    fun jsonRpcErrorBecomesSearchException() = runTest {
+        scriptSearch()
+        server.onTool(AGENT_RUN, { server.error(it, McpFixtures.UNKNOWN_TOOL_ERROR) })
+
+        val error = runCatching { backend().ask(question).toList() }.exceptionOrNull() as SearchException
+        assertEquals(SearchException.Kind.UNKNOWN, error.kind)
+        assertEquals("Exa couldn't handle the request: Unknown tool: agent_run.", error.message)
+    }
+
+    @Test
+    fun unauthorizedRetriesOnceWithARefreshedToken() = runTest {
+        server.intercept = { rpc ->
+            if (rpc.headers["Authorization"] == "Bearer token-1") {
+                MockResponse.Builder().code(401)
+                    .setHeader("WWW-Authenticate", "Bearer error=\"invalid_token\"")
+                    .setHeader("Content-Type", "application/json")
+                    .body(McpFixtures.INVALID_TOKEN_401_BODY)
+                    .build()
+            } else {
+                null
+            }
+        }
+        scriptSearch()
+        scriptAgentCompletesAfterOnePoll()
+
+        assertTrue(backend().ask(question).toList().last() is AnswerEvent.Related)
+        assertEquals(1, auth.forceRefreshes.count { it })
+        assertEquals("Bearer token-2", server.calls("initialize").last().headers["Authorization"])
+    }
+
+    @Test
+    fun unauthorizedTwiceAsksTheUserToSignInAgain() = runTest {
+        server.intercept = { MockResponse.Builder().code(401).body(McpFixtures.INVALID_TOKEN_401_BODY).build() }
+
+        val error = runCatching { backend().discover(DiscoverTopic.TECH) }.exceptionOrNull() as SearchException
+        assertEquals(SearchException.Kind.UNAUTHORIZED, error.kind)
+        assertEquals("Your Exa session expired. Sign in again.", error.message)
+        assertEquals(2, server.received.size)
+    }
+
+    @Test
+    fun expiredSessionIsReopenedOnce() = runTest {
+        var expired = true
+        server.intercept = { rpc ->
+            if (rpc.method == "tools/call" && rpc.headers["Mcp-Session-Id"] == "session-1" && expired) {
+                expired = false
+                MockResponse.Builder().code(404).body("""{"jsonrpc":"2.0","error":{"code":-32001,"message":"Session not found"},"id":null}""").build()
+            } else {
+                null
+            }
+        }
+        scriptSearch()
+        scriptAgentCompletesAfterOnePoll()
+
+        assertTrue(backend().ask(question).toList().last() is AnswerEvent.Related)
+        assertEquals(2, server.calls("initialize").size)
+        assertEquals("session-2", server.toolCalls(WEB_SEARCH).last().headers["Mcp-Session-Id"])
+    }
+
+    @Test
+    fun httpStatusesMapToUserFacingKinds() = runTest {
+        for ((code, kind) in listOf(402 to SearchException.Kind.OUT_OF_CREDITS, 429 to SearchException.Kind.RATE_LIMITED, 503 to SearchException.Kind.SERVER)) {
+            server.intercept = { MockResponse.Builder().code(code).build() }
+            val error = runCatching { backend().discover(DiscoverTopic.TOP) }.exceptionOrNull() as SearchException
+            assertEquals(kind, error.kind)
+        }
+    }
+
+    @Test
+    fun unreachableServerIsANetworkError() = runTest {
+        val endpoint = server.endpoint
+        server.close()
+        val backend = McpExaBackend(OkHttpClient(), testJson, endpoint, bearerTokens(auth))
+
+        val error = runCatching { backend.discover(DiscoverTopic.TOP) }.exceptionOrNull() as SearchException
+        assertEquals(SearchException.Kind.NETWORK, error.kind)
+    }
+
+    @Test
+    fun wrongCredentialIsRejectedWithoutCallingTheServer() = runTest {
+        for (credential in listOf(Credential.ApiKey(Provider.EXA, "key"), Credential.Bearer(Provider.PARALLEL, "token"))) {
+            auth.credential = credential
+            val error = runCatching { backend().discover(DiscoverTopic.TOP) }.exceptionOrNull() as SearchException
+            assertEquals(SearchException.Kind.UNAUTHORIZED, error.kind)
+            assertTrue(server.received.isEmpty())
+        }
+    }
+
+    @Test
+    fun switchingProviderDuringAgentRunStopsBeforeTheNextPoll() = runTest {
+        scriptSearch()
+        server.onTool(AGENT_RUN, { rpc ->
+            auth.credential = Credential.Bearer(Provider.PARALLEL, "parallel-token")
+            server.result(rpc, McpFixtures.AGENT_RUNNING_RESULT)
+        }, { server.result(it, McpFixtures.AGENT_COMPLETED_RESULT) })
+
+        val error = runCatching { backend().ask(question).toList() }.exceptionOrNull() as SearchException
+        assertEquals(SearchException.Kind.UNAUTHORIZED, error.kind)
+        assertEquals(1, server.toolCalls(AGENT_RUN).size)
+        assertTrue(server.received.all { it.headers["Authorization"] == "Bearer token-1" })
+    }
+
+    @Test
+    fun cancellingTheCollectorStopsPolling() = runTest {
+        scriptSearch()
+        server.onTool(
+            AGENT_RUN,
+            { server.result(it, McpFixtures.AGENT_RUNNING_RESULT) },
+            { server.result(it, McpFixtures.AGENT_RUNNING_RESULT) },
+            // The third call is still waiting on the server when the user stops.
+            { server.result(it, McpFixtures.AGENT_RUNNING_RESULT).newBuilder().headersDelay(30, TimeUnit.SECONDS).build() },
+        )
+        val events = mutableListOf<AnswerEvent>()
+        val job = launch(Dispatchers.Default) { backend().ask(question).collect { events += it } }
+
+        withContext(Dispatchers.Default) {
+            withTimeout(5_000) { while (server.toolCalls(AGENT_RUN).size < 3) delay(10) }
+            withTimeout(2_000) { job.cancelAndJoin() }
+            val calls = server.toolCalls(AGENT_RUN).size
+            delay(300)
+            assertEquals(calls, server.toolCalls(AGENT_RUN).size)
+        }
+        assertTrue(job.isCancelled)
+        assertFalse(events.any { it is AnswerEvent.TextDelta })
+    }
+
+    @Test
+    fun discoverReturnsFreshArticlesNewestFirst() = runTest {
+        server.onTool(ADVANCED_SEARCH, { server.result(it, McpFixtures.ADVANCED_NEWS_RESULT) })
+
+        val items = backend().discover(DiscoverTopic.TECH)
+
+        val call = server.toolCalls(ADVANCED_SEARCH).single()
+        assertEquals("web_search_advanced_exa,web_search_exa", "http://mcp.test${call.path}".toHttpUrl().queryParameter("tools"))
+        assertEquals("news", call.arguments!!["category"].asString)
+        assertEquals("2026-11-19", call.arguments!!["startPublishedDate"].asString)
+
+        // Home and section pages (phys.org/, science.org/news/all-news?…, theverge.com/tech) are not stories.
+        assertFalse(items.any { it.url == "https://phys.org/" || it.url == "https://www.theverge.com/tech" })
+        // The same BBC story under bbc.com and bbc.co.uk shows once.
+        assertEquals(1, items.count { "cwm2jxd8k15mo" in it.url })
+        assertEquals(items.map { it.url }.distinct(), items.map { it.url })
+        val dates = items.map { Instant.parse(it.publishedDate) }
+        assertEquals(dates.sortedDescending(), dates)
+        assertTrue(items.size <= 20)
+        val bepi = items.single { "d41586-026-03803-8" in it.url }
+        assertEquals("BepiColombo finally reaches Mercury after eight-year odyssey", bepi.title)
+        assertNotNull(bepi.image)
+        assertTrue(bepi.summary!!.startsWith("After an epic eight-year journey"))
+    }
+
+    @Test
+    fun discoverFallsBackToDatedWebSearchWithoutAdvancedSearch() = runTest {
+        server.explicitToolsList = McpFixtures.TOOLS_LIST_KEYLESS_RESULT
+        scriptSearch()
+
+        val items = backend().discover(DiscoverTopic.SPORTS)
+
+        val args = server.toolCalls(WEB_SEARCH).single().arguments!!
+        assertTrue(args["query"].asString!!.endsWith("published November 21, 2026"))
+        assertNotNull(args["objective"])
+        assertEquals(4, items.size)
+        assertEquals(listOf("2024-04-19T00:00:00.000Z", "2021-03-22T04:35:52.000Z", null, null), items.map { it.publishedDate })
+    }
+}

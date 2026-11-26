@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ui/components/AppMark.kt on its 64-unit disc, placed at 22,22. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M54,22 A32,32 0 1,1 53.99,22 Z"
+        android:fillColor="@color/brand_accent" />
+    <path
+        android:pathData="M51.6,40.6 A11,11 0 1,1 51.59,40.6 M59.4,59.4 L67.4,67.4"
+        android:strokeWidth="5.6"
+        android:strokeColor="@color/brand_mark"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+</vector>
