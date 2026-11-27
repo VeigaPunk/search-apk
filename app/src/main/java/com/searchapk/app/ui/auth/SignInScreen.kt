@@ -499,8 +499,9 @@ private fun ProviderOption(
             color = if (selected) colors.textPrimary else colors.textMuted,
             textAlign = TextAlign.Center,
             // A single word never splits ("Parall/el"): it shrinks to fit instead. Two words may wrap.
+            // The 7sp floor lets "Parallel" fit a 320dp-wide screen at font scale 2.0 (7sp is 14dp there).
             maxLines = if (' ' in provider.label) 2 else 1,
-            autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = MaterialTheme.typography.labelLarge.fontSize),
+            autoSize = TextAutoSize.StepBased(minFontSize = 7.sp, maxFontSize = MaterialTheme.typography.labelLarge.fontSize),
         )
     }
 }
