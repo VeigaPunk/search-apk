@@ -29,12 +29,12 @@ import com.mikepenz.markdown.compose.elements.LocalTableRowIndex
 import com.mikepenz.markdown.compose.elements.MarkdownTable
 import com.mikepenz.markdown.compose.elements.MarkdownTableHeader
 import com.mikepenz.markdown.compose.elements.MarkdownTableRow
-import com.mikepenz.markdown.coil3.Coil3ImageTransformerImpl
 import com.mikepenz.markdown.compose.extendedspans.ExtendedSpans
 import com.mikepenz.markdown.compose.extendedspans.RoundedCornerSpanPainter
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
+import com.mikepenz.markdown.model.NoOpImageTransformerImpl
 import com.mikepenz.markdown.model.markdownAnnotator
 import com.mikepenz.markdown.model.markdownDimens
 import com.mikepenz.markdown.model.markdownExtendedSpans
@@ -175,12 +175,15 @@ internal fun AnswerMarkdown(
                 tableCornerSize = 12.dp,
             ),
             components = markdownComponents(table = { AnswerTable(it) }),
-            imageTransformer = Coil3ImageTransformerImpl,
+            imageTransformer = NoRemoteImages,
             annotator = annotator,
             extendedSpans = extendedSpans,
         )
     }
 }
+
+/** Answers are third-party text, so the app never fetches an image URL found in one. */
+private val NoRemoteImages = NoOpImageTransformerImpl()
 
 @Composable
 private fun AnswerTable(model: com.mikepenz.markdown.compose.components.MarkdownComponentModel) {
