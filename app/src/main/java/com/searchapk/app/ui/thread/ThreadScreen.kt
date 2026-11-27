@@ -79,7 +79,11 @@ fun ThreadScreen(container: AppContainer, threadId: String, onBack: () -> Unit, 
             onStop = viewModel::stop,
             onRetry = viewModel::retry,
             onOpenLink = { url ->
-                if (!openLink(context, url, colors)) viewModel.showMessage("No app on this device can open this link.")
+                if (!openLink(context, url, colors)) {
+                    viewModel.showMessage(
+                        if (isWebLink(url)) "No app on this device can open this link." else "The app only opens web links.",
+                    )
+                }
             },
             onCopy = { turn ->
                 scope.launch {

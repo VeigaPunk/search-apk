@@ -16,8 +16,8 @@ import java.time.format.FormatStyle
 
 /**
  * True for `http` and `https` links, the only ones the app opens. Links come from provider and
- * model text: a `file:` link would crash the app on launch, and `intent:`, `content:` or app
- * schemes would start activities that never agreed to be opened from web content.
+ * model text: a `file:` link cannot leave the app (launching it throws), and `intent:`, `content:`
+ * or app schemes would start activities that never agreed to be opened from web content.
  */
 internal fun isWebLink(url: String): Boolean {
     val scheme = url.trim().substringBefore(':', missingDelimiterValue = "")
