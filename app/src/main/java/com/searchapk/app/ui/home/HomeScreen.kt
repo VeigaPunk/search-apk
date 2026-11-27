@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.searchapk.app.AppContainer
 import com.searchapk.app.core.AuthState
@@ -57,7 +58,7 @@ import com.searchapk.app.ui.theme.AppTheme
 
 @Composable
 fun HomeScreen(container: AppContainer, onOpenThread: (String) -> Unit, onOpenSettings: () -> Unit) {
-    val viewModel = viewModel { HomeViewModel(container.engine, container.settings) }
+    val viewModel = viewModel { HomeViewModel(container.engine, container.settings, createSavedStateHandle()) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val auth by container.auth.state.collectAsStateWithLifecycle()
     // A fresh hand on each new visit, but the same order after configuration changes.

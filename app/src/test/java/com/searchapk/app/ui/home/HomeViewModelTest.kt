@@ -1,5 +1,6 @@
 package com.searchapk.app.ui.home
 
+import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
 import com.searchapk.app.core.AppSettings
 import com.searchapk.app.core.SearchException
@@ -23,7 +24,7 @@ class HomeViewModelTest {
     @Test
     fun submitAsksOnceInANewThreadAndOpensIt() = runTest {
         val engine = FakeEngine { "t-42" }
-        val vm = HomeViewModel(engine, settings)
+        val vm = HomeViewModel(engine, settings, SavedStateHandle())
         vm.openThread.test {
             vm.onQueryChange("  How do tides work?  ")
             vm.submit()
@@ -37,7 +38,7 @@ class HomeViewModelTest {
     @Test
     fun pickedModeAndFocusOverrideTheDefaults() = runTest {
         val engine = FakeEngine()
-        val vm = HomeViewModel(engine, settings)
+        val vm = HomeViewModel(engine, settings, SavedStateHandle())
         vm.onModeChange(SearchMode.RESEARCH)
         vm.onFocusChange(Focus.ACADEMIC)
         vm.submitSuggestion("Why is the ocean salty when rivers aren't?")
@@ -47,7 +48,7 @@ class HomeViewModelTest {
 
     @Test
     fun modeFollowsTheSettingsDefaultUntilPicked() = runTest {
-        val vm = HomeViewModel(FakeEngine(), settings)
+        val vm = HomeViewModel(FakeEngine(), settings, SavedStateHandle())
         assertEquals(SearchMode.PRO, vm.state.value.mode)
         settings.update { it.copy(defaultMode = SearchMode.FAST) }
         assertEquals(SearchMode.FAST, vm.state.value.mode)
@@ -56,7 +57,7 @@ class HomeViewModelTest {
     @Test
     fun blankInputIsIgnored() = runTest {
         val engine = FakeEngine()
-        val vm = HomeViewModel(engine, settings)
+        val vm = HomeViewModel(engine, settings, SavedStateHandle())
         vm.onQueryChange("   \n ")
         vm.submit()
         vm.submitSuggestion("")
@@ -68,7 +69,7 @@ class HomeViewModelTest {
     fun secondSubmitWhileTheFirstIsInFlightIsIgnored() = runTest {
         val gate = CompletableDeferred<String>()
         val engine = FakeEngine { gate.await() }
-        val vm = HomeViewModel(engine, settings)
+        val vm = HomeViewModel(engine, settings, SavedStateHandle())
         vm.onQueryChange("First question")
         vm.submit()
         assertTrue(vm.state.value.submitting)
@@ -87,7 +88,7 @@ class HomeViewModelTest {
     @Test
     fun failureIsShownAndTheQuestionComesBackToTheField() = runTest {
         val engine = FakeEngine { throw SearchException(SearchException.Kind.OUT_OF_CREDITS, "You're out of Exa credits.") }
-        val vm = HomeViewModel(engine, settings)
+        val vm = HomeViewModel(engine, settings, SavedStateHandle())
         vm.onQueryChange("Plan a trip to Lisbon")
         vm.submit()
 
@@ -104,5 +105,13 @@ class HomeViewModelTest {
             assertEquals("t-2", awaitItem())
         }
         assertEquals(2, engine.asks.size)
+    }
+
+    @Test
+    fun draftIsRestoredFromSavedState() {
+        val saved = SavedStateHandle()
+        HomeViewModel(FakeEngine(), settings, saved).onQueryChange("Best hikes near")
+
+        assertEquals("Best hikes near", HomeViewModel(FakeEngine(), settings, saved).query)
     }
 }

@@ -3,6 +3,7 @@ package com.searchapk.app.ui.home
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.searchapk.app.core.SearchException
@@ -30,15 +31,21 @@ data class HomeUiState(
     val error: String? = null,
 )
 
-/** Home: one ask field that starts a new thread. */
+/** Home: one ask field that starts a new thread. The field's text lives in [savedState] so it survives process death. */
 class HomeViewModel(
     private val engine: ThreadEngine,
     private val settings: SettingsRepository,
+    private val savedState: SavedStateHandle,
 ) : ViewModel() {
 
     /** The ask field's text. Compose state so the text field never lags behind the keyboard. */
-    var query by mutableStateOf("")
+    var query by mutableStateOf(savedState.get<String>(QUERY_KEY).orEmpty())
         private set
+
+    private fun updateQuery(value: String) {
+        query = value
+        savedState[QUERY_KEY] = value
+    }
 
     private data class Local(
         /** Mode picked on this screen; null follows `settings.defaultMode`. */
@@ -60,7 +67,7 @@ class HomeViewModel(
     val openThread: Flow<String> = opened.receiveAsFlow()
 
     fun onQueryChange(value: String) {
-        query = value
+        updateQuery(value)
         if (local.value.error != null) local.update { it.copy(error = null) }
     }
 
@@ -82,7 +89,7 @@ class HomeViewModel(
         if (question.isEmpty() || current.submitting) return
         val mode = current.mode ?: settings.settings.value.defaultMode
         local.update { it.copy(submitting = true, error = null) }
-        query = ""
+        updateQuery("")
         viewModelScope.launch {
             try {
                 val id = engine.ask(threadId = null, query = question, mode = mode, focus = current.focus)
@@ -100,11 +107,12 @@ class HomeViewModel(
     }
 
     private fun fail(question: String, message: String?) {
-        if (query.isBlank()) query = question
+        if (query.isBlank()) updateQuery(question)
         local.update { it.copy(error = message?.takeIf { m -> m.isNotBlank() } ?: GENERIC_ERROR) }
     }
 
     private companion object {
         const val GENERIC_ERROR = "Couldn't start that search. Please try again."
+        const val QUERY_KEY = "query"
     }
 }
