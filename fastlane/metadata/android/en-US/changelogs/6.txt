@@ -1,0 +1,7 @@
+First release-signed build. Uninstall 0.3.1 or older first: those were signed with a debug key.
+
+- Much smaller download (about 3 MB)
+- "Continue with Parallel" works again
+- Drafts, searches, the chosen mode and scroll positions survive rotation and the app being closed in the background
+- Landscape and large text: the ask bar stays usable and option sheets scroll
+- Answers open only web links and no longer load remote images

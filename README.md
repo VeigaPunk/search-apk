@@ -1,19 +1,20 @@
 # searchapk
 
 > [!IMPORTANT]
-> ## [Download the APK: search-0.3.1-debug.apk](https://github.com/VeigaPunk/search-apk/releases/download/v0.3.1/search-0.3.1-debug.apk)
+> ## [Download the APK: search-apk.apk](https://github.com/VeigaPunk/search-apk/releases/latest/download/search-apk.apk)
 >
-> Latest release, **v0.3.1**, for Android 8.0 and later. It is a debug-signed prototype
-> build: open the downloaded file and, when Android asks, allow your browser or file
-> manager to install unknown apps. Release notes and the SHA-256 checksum are on the
-> [v0.3.1 release page](https://github.com/VeigaPunk/search-apk/releases/tag/v0.3.1);
-> every published build is listed under [Releases](https://github.com/VeigaPunk/search-apk/releases).
+> Always the latest release (now **v0.4.0**). Needs Android 8.0 or newer. Open the
+> downloaded file and allow "install unknown apps" for your browser or file manager
+> when Android asks. If 0.3.1 or an older build is installed, uninstall it first: those
+> were signed with a debug key and Android will not install this one over them.
+> Release notes and checksums: [all releases](https://github.com/VeigaPunk/search-apk/releases).
 
-A Perplexity-like Android prototype with three search and answer providers:
+A Perplexity-like Android app with three search and answer providers:
 [Exa](https://exa.ai), [Parallel](https://parallel.ai) and
 [Brave Search](https://brave.com/search/api/). You sign in with your own account or
 API key for one provider at a time; the app talks to that provider directly and has
-no server of its own.
+no server of its own. Source favicons and article images load directly from the sites
+that host them.
 
 <p>
   <img src="docs/screenshots/sign-in-parallel.png" alt="Sign-in screen with the provider picker" width="24%">
@@ -407,66 +408,82 @@ The server logs one line per request, including the JSON-RPC method or tool call
 
 ## Verification status
 
-Checked on an Android 36 emulator (2026-11-22, rechecked 2026-11-26 after the JetBrains
-Mono, Export and layout changes, and again for 0.3.1); screenshots are in
-`docs/screenshots/` and were captured on 0.3.0.
+Checked for 0.4.0 on 2026-11-27, on two emulators: Android 16 (API 36, Google APIs
+image, gesture navigation) and Android 8.0 (API 26, AOSP image, 3-button navigation,
+with Firefox installed because that image has no working browser). No provider
+credentials were available, so every signed-in flow ran against the fixture server.
 
-- Against the fixture server (`fixture` build), for every provider: API-key sign-in
-  and rejection of a wrong key, answers with sources and `[n]` citations, follow-ups,
-  Discover, Stop, in-stream errors and Retry, rate-limit and out-of-credits notices,
-  Library, Settings, sign-out, light and dark themes. Parallel's device flow: approve
-  and return to the app, the waiting panel, Cancel, Deny, and a process killed after
-  approving. Brave's Research mode and the web-search digest for a key without the
-  Answers plan. Exa's API-key and account (MCP) routes, unchanged from the earlier
-  Exa-only prototype.
-  Switching provider sends the next question to the new provider and keeps earlier
-  threads.
-- Against the fixture server, 2026-11-26: every sign-in surface (provider picker,
-  API-key sheets and a rejected key, Parallel's waiting panel, denied sign-in),
-  Settings for all three providers, and the Parallel and Brave thread pages
-  (streaming, complete, error and Retry, stopped, sources sheet, related questions,
-  follow-up turn, overflow menu and Export sheet, rate limit, Brave's Knowledge gaps)
-  at the default size, at font scale 1.3 and at 320dp width, in light and dark.
-  Export to Markdown, PDF and plain text through the system file picker (the PDF is
-  one selectable-text A4 page).
-- Only in unit tests: the answer-language rule in each provider's request (Exa's
-  system prompt and `agent_run` query, Parallel's `instructions`, the Brave Answers
-  message, and the related-question prompts), the bounded follow-up-question calls,
-  citation renumbering after dropped sources, Exa's Discover date formats and the
-  Export file contents. Nothing from the 2026-11-26 changes was run against a live
-  provider, so no answer-language behaviour has been observed from one.
-- Against the fixture server, 0.3.1 (2026-11-26): each layout fix of that release (the
-  end of a finished answer stays in view, the API-key sheet at 320dp and font scale 1.3,
-  full-width Export rows, the snackbar action's contrast, sheets below the status bar,
-  Discover chips at font scale 2.0, Library previews, the licences sheet, Undo for any
-  Library row), and, because the data layer changed, all four sign-in routes with a
-  question and a follow-up each, Parallel's in-stream error and Retry, Brave Research
-  and the digest fallback, Exa sign-in cancelled in the browser and started again,
-  Clear history and switching provider.
-- Only in unit tests, 0.3.1: redirects not being followed and a redirected key check,
-  a browser callback for another sign-in, a token exchange that finishes after cancel,
-  sign-out or a newer sign-in, each backend refusing another provider's credential,
-  Parallel failing after its text is done, Brave's plan refusal sent as 401, an
-  unreadable thread file, citation stripping in follow-up history, and Markdown export
-  escaping. None of it was run against a live provider.
-- Against the live services (`debug` build), without credentials: "Continue with
-  Parallel" registers a client at `platform.parallel.ai`, gets a real device code and
-  opens Parallel's sign-in page for it; closing the tab shows the waiting panel with
-  the code, and Cancel returns to the options. Parallel's token polling answers
-  (`authorization_pending`, `client_id mismatch`, unknown code) are as the app
-  expects. "Continue with Google" for Exa opens the real `auth.exa.ai` page; a wrong
-  API key is rejected by `api.parallel.ai`, `api.search.brave.com` and `api.exa.ai`.
+- `fixture` build (the R8-shrunk release build pointed at the fixture server), API 36:
+  every sign-in route (a wrong key on each provider; the Exa account with Deny and
+  Continue; the Parallel account with Deny, Cancel and Approve; the Parallel and Brave
+  keys). On each of the four answer routes (Exa API key, Exa account, Parallel, Brave):
+  a full Markdown answer with citations, a citation opened in a Custom Tab, a
+  follow-up, the sources sheet, related questions where the route has them, Stop, an
+  in-stream error and Retry, Copy, Share and Rewrite, and the rate-limit and
+  out-of-credits notices (except on the Exa account route, for which the fixture has no
+  such scenario). Brave's Research mode and the digest for a key without the Answers
+  plan. Discover, Library (search, swipe-delete with Undo and with expiry, row menu,
+  Clear history), Settings for every sign-in type, the licences sheet, export to
+  Markdown, PDF and plain text, sign-out and switching provider. Logcat was clean on
+  every route.
+- Same build, API 36, state: Home's draft, mode and focus, Library's search and
+  Discover's topic and scroll position across rotation and process death; Library's
+  Undo and row menu across rotation; an answer killed mid-stream comes back as Stopped
+  with Retry.
+- Same build, API 36, layout: Home in landscape at font scales 1.0, 1.3 and 2.0 and
+  with the keyboard open; the mode and focus sheets in landscape at 1.3 and 2.0;
+  sign-in, Home, a thread and Settings at 320dp width and font scale 2.0, in light and
+  dark. Each was compared with a screenshot of the same condition on 0.3.1. Two cuts
+  remain at 320dp with font scale 2.0: a long host name in Settings breaks inside the
+  name, and the mode chip is shortened to "Sea…".
+- Exa account route, API 36: Stop sent MCP `notifications/cancelled` every time a
+  request was awaiting its reply (3 of 3) and never between polls (0 of 4).
+- Same build, API 26: the keyboard stays closed on Home until the ask bar is tapped
+  (cold start, Back from a thread, rotation, font-scale change, process death with a
+  draft); the navigation buttons stay legible over scrolled content on Settings in
+  both themes; the Exa API key, Exa account, Parallel account and Brave routes each
+  with a Markdown answer, a follow-up, the sources sheet, Stop, and an in-stream error
+  and Retry; Discover, Library, Settings, the licences sheet, a PDF export, rotation,
+  font scale 1.3 and sign-out. Logcat was clean on every route. Seen there and not
+  fixed: mid-scroll, the Sources sheet's rows show through the navigation buttons; and
+  with a hardware keyboard, Tab and Enter type into the ask bar, so Send cannot be
+  reached from the keys.
+- Release-signed APK (`release` build), API 36 and API 26, against the live services
+  without credentials: it installs and starts, and `run-as` is refused (not
+  debuggable). A wrong API key is rejected by `api.exa.ai`, `api.parallel.ai` and
+  `api.search.brave.com`. "Continue with Google" for Exa opens the real `auth.exa.ai`
+  page. "Continue with Parallel" registers a client, gets a device code from
+  `platform.parallel.ai` and opens Parallel's sign-in page; closing the tab shows the
+  waiting panel with the code, and Cancel returns to the options.
+- Only in unit tests (384 JVM tests, 3 of them the opt-in live ones): Keystore read
+  failures, which OAuth endpoints are trusted, redirects not being followed, a late
+  401 and short-lived tokens, each backend refusing another provider's credential, a
+  failed settings read, a failed thread save and an unreadable thread file, racing
+  asks, an Agent run without sources, page text posing as a search result, an
+  unreadable Discover reply, Brave's plan refusal after text, the MCP cursor guard and
+  the 30-minute limit, citation markers without a source, the answer-language rule in
+  each provider's request, and the export file contents.
+- CI (GitHub Actions) runs the unit tests, lint, `assembleRelease` and
+  `assembleFixture` on every push to `main` and every pull request.
+
+Not checked on a device: TalkBack navigation (the emulator images do not route injected
+gestures through it; labels, roles and touch-target sizes were checked in accessibility
+dumps), Android 12+ device-to-device transfer, and a physical phone.
+
+Screenshots in `docs/screenshots/`: the four above, both Settings images,
+`brave-search-digest` and `thread-exa-account` were retaken on 0.4.0. The others were
+captured on 0.3.0 and show screens whose layout has not changed since.
 
 Not run against the live services, because it needs a real account or key: an
 approved Parallel device sign-in (the token response after approval, and what
-Parallel's device page shows after login); any authenticated Parallel or Brave
-request (the Responses stream, `/v1/search`, Brave Answers, web and news search).
+Parallel's device page shows after login); a completed Exa login; any authenticated
+request to any provider (Exa's `agent_run`, streamed `/answer` and `/search`;
+Parallel's Responses stream and `/v1/search`; Brave Answers, web and news search).
 Their request and response shapes come from the providers' documentation. In
 particular, Brave's plan refusal (`OPTION_NOT_IN_PLAN`) and quota answer are not in
 Brave's own docs and come from third-party write-ups; if Brave answers a valid key
 used outside its plan with `SUBSCRIPTION_TOKEN_INVALID`, the key check would reject
-that key. Exa's unverified items are a completed login,
-`agent_run`, a streamed `/answer` and `/search`.
+that key.
 
 Known behaviour: a Parallel answer appears when it is complete rather than word by
 word, because Parallel streams the text as one delta followed by its citations, so a
