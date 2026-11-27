@@ -1,7 +1,16 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+}
+
+// Release signing is optional. Without keystore.properties (a fresh clone, CI, F-Droid's build
+// server) assembleRelease still works and produces an unsigned APK.
+val keystoreProperties = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.isFile) file.inputStream().use(::load)
 }
 
 // Port of tools/fixture-server that the fixture build talks to: -PfixturePort=8899.
@@ -19,9 +28,28 @@ android {
         versionName = "0.3.1"
     }
 
+    signingConfigs {
+        if (keystoreProperties.getProperty("storeFile") != null) {
+            create("release") {
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+                // v2 covers Android 8; v3 adds key-rotation support on Android 9 and newer.
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
+        }
+        release {
+            // Code shrinking only: F-Droid advises against the resource shrinker for reproducible builds.
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("release")
         }
         create("fixture") {
             initWith(getByName("debug"))
@@ -46,6 +74,12 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+    }
+
+    dependenciesInfo {
+        // The encrypted dependency-metadata signing block is readable only by Google; F-Droid rejects APKs that carry it.
+        includeInApk = false
+        includeInBundle = false
     }
 
     packaging {
