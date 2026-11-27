@@ -1,5 +1,6 @@
 package com.searchapk.app.ui.theme
 
+import android.os.Build
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -14,6 +15,7 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.searchapk.app.core.ThemeMode
@@ -42,6 +44,11 @@ fun AppTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
             WindowCompat.getInsetsController(window, view).apply {
                 isAppearanceLightStatusBars = !dark
                 isAppearanceLightNavigationBars = !dark
+                if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                    // Android 8-9 has no automatic contrast scrim on a transparent bar.
+                    // Use the in-app theme: system night mode is unavailable on Android 8.
+                    window.navigationBarColor = colors.background.copy(alpha = 0.8f).toArgb()
+                }
             }
         }
     }
