@@ -142,6 +142,7 @@ first.
 
 ```sh
 export ANDROID_HOME=$HOME/Android/Sdk      # platform android-36, build-tools 36.0.0
+export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/build-tools/36.0.0:$PATH   # adb, apksigner
 ./gradlew :app:assembleDebug               # → app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:assembleRelease             # → app/build/outputs/apk/release/ (R8-shrunk)
 ./gradlew :app:testDebugUnitTest           # JVM unit tests
@@ -154,9 +155,12 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 `app-release.apk`. Without that file it writes `app-release-unsigned.apk`, which has
 to be signed before Android installs it.
 
+Three of the unit tests call the live `mcp.exa.ai` and are skipped unless `EXA_LIVE=1`
+is set.
+
 `local.properties` is git-ignored; use the `ANDROID_HOME` environment variable.
 `gradle.properties` keeps each build small (2.5 GB heap, in-process Kotlin compiler,
-2-minute daemon idle timeout) so several worktrees can build at once.
+2-minute daemon idle timeout) so several builds can run on one machine at once.
 
 Toolchain: Gradle 9.6.1 (wrapper), AGP 9.5.2 with built-in Kotlin, Kotlin 2.4.21.
 
