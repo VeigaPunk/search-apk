@@ -15,6 +15,10 @@ local.properties
 *.jks
 keystore.properties
 
+# Release artefacts copied to the project root for `gh release create`
+*.apk
+*.aab
+
 # IDE
 .idea/
 *.iml
