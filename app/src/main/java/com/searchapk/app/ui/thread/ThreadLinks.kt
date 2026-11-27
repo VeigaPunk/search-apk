@@ -15,31 +15,43 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
 /**
- * Opens [url] in a Custom Tab themed like the app; falls back to any app that can view it.
- * Returns false when nothing on the device can open the link.
+ * True for `http` and `https` links, the only ones the app opens. Links come from provider and
+ * model text: a `file:` link would crash the app on launch, and `intent:`, `content:` or app
+ * schemes would start activities that never agreed to be opened from web content.
+ */
+internal fun isWebLink(url: String): Boolean {
+    val scheme = url.trim().substringBefore(':', missingDelimiterValue = "")
+    return scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)
+}
+
+/**
+ * Opens a web [url] in a Custom Tab themed like the app; falls back to any browsable app that can
+ * view it. Returns false for any other link, or when nothing on the device can open it.
  */
 internal fun openLink(context: Context, url: String, colors: AppColors): Boolean {
+    if (!isWebLink(url)) return false
     val uri = runCatching { url.trim().toUri() }.getOrNull() ?: return false
-    val scheme = uri.scheme?.lowercase()
-    if (scheme == "http" || scheme == "https") {
-        val toolbar = CustomTabColorSchemeParams.Builder()
-            .setToolbarColor(colors.background.toArgb())
-            .setNavigationBarColor(colors.background.toArgb())
-            .build()
-        val intent = CustomTabsIntent.Builder()
-            .setShowTitle(true)
-            .setColorScheme(if (colors.isDark) CustomTabsIntent.COLOR_SCHEME_DARK else CustomTabsIntent.COLOR_SCHEME_LIGHT)
-            .setDefaultColorSchemeParams(toolbar)
-            .build()
-        try {
-            intent.launchUrl(context, uri)
-            return true
-        } catch (_: ActivityNotFoundException) {
-            // No Custom Tabs browser: try a plain VIEW intent below.
-        }
+    val toolbar = CustomTabColorSchemeParams.Builder()
+        .setToolbarColor(colors.background.toArgb())
+        .setNavigationBarColor(colors.background.toArgb())
+        .build()
+    val intent = CustomTabsIntent.Builder()
+        .setShowTitle(true)
+        .setColorScheme(if (colors.isDark) CustomTabsIntent.COLOR_SCHEME_DARK else CustomTabsIntent.COLOR_SCHEME_LIGHT)
+        .setDefaultColorSchemeParams(toolbar)
+        .build()
+    try {
+        intent.launchUrl(context, uri)
+        return true
+    } catch (_: ActivityNotFoundException) {
+        // No Custom Tabs browser: try a plain VIEW intent below.
     }
     return try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, uri)
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
         true
     } catch (_: ActivityNotFoundException) {
         false

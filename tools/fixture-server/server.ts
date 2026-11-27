@@ -84,6 +84,10 @@ The remaining question is not whether storage wins at the peak, but how quickly 
 const SHORT_ANSWER =
     "Battery storage has become the cheapest way to meet evening peak demand, with installed costs near $175 per kilowatt-hour and typical projects built in about fourteen months.";
 
+// Only the https link may open; the app must refuse the file: and intent: links.
+const LINKS_ANSWER =
+    "Read the [grid operator's summary](https://www.eia.gov/todayinenergy/), then the [full report](file:///sdcard/Download/report.pdf) or the [companion app](intent://report#Intent;scheme=https;package=com.example.reports;end).";
+
 const FOLLOW_UP_QUESTIONS = [
     "How do four-hour and two-hour systems compare on cost per cycle?",
     "Which markets pay the most for fast frequency response?",
@@ -451,7 +455,7 @@ function chunkMarkdown(text: string, wordsPerChunk: number): string[] {
     return chunks;
 }
 
-const ANSWER_SCENARIOS = ["fixture:error", "fixture:429", "fixture:402", "fixture:slow", "fixture:short"] as const;
+const ANSWER_SCENARIOS = ["fixture:error", "fixture:429", "fixture:402", "fixture:slow", "fixture:short", "fixture:links"] as const;
 type AnswerScenario = (typeof ANSWER_SCENARIOS)[number] | "normal";
 
 function answerScenario(query: string): AnswerScenario {
@@ -548,10 +552,10 @@ async function handleAnswer(req: Request, pathname: string, body: JsonObject): P
                 costDollars: { total: 0.005 },
             });
         }
-        const short = scenario === "fixture:short";
+        const short = scenario === "fixture:short" || scenario === "fixture:links";
         return jsonResponse({
             requestId: REQUEST_ID,
-            answer: short ? SHORT_ANSWER : FULL_ANSWER,
+            answer: scenario === "fixture:links" ? LINKS_ANSWER : short ? SHORT_ANSWER : FULL_ANSWER,
             citations: short ? CITATIONS.slice(0, 2) : CITATIONS,
             costDollars: { total: short ? 0.004 : 0.0123 },
         });
@@ -559,8 +563,8 @@ async function handleAnswer(req: Request, pathname: string, body: JsonObject): P
 
     logRequest("POST", pathname, `answer-stream:${scenario}:model=${model}`);
 
-    const short = scenario === "fixture:short";
-    const answerText = short ? SHORT_ANSWER : FULL_ANSWER;
+    const short = scenario === "fixture:short" || scenario === "fixture:links";
+    const answerText = scenario === "fixture:links" ? LINKS_ANSWER : short ? SHORT_ANSWER : FULL_ANSWER;
     const citations = short ? CITATIONS.slice(0, 2) : CITATIONS;
     const deltas = chunkMarkdown(answerText, short ? 3 : 4);
 
