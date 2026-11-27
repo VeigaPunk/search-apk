@@ -150,9 +150,11 @@ class SignInViewModelTest {
         val vm = SignInViewModel(auth, SavedStateHandle())
         vm.chooseProvider(Provider.BRAVE)
         vm.openKeySheet()
-        vm.signInWithKey("BSA-1234")
+        vm.onKeyChange("BSA-1234")
+        vm.signInWithKey()
         assertEquals(listOf(Provider.BRAVE to "BSA-1234"), auth.keyCalls)
         assertFalse(vm.keySheetOpen)
+        assertEquals("", vm.key)
     }
 
     @Test
@@ -160,7 +162,8 @@ class SignInViewModelTest {
         val vm = SignInViewModel(auth, SavedStateHandle())
         vm.chooseProvider(Provider.PARALLEL)
         vm.openKeySheet()
-        vm.signInWithKey("  ")
+        vm.onKeyChange("  ")
+        vm.signInWithKey()
         assertEquals("Enter your Parallel API key.", vm.keyError)
         assertTrue(auth.keyCalls.isEmpty())
         assertTrue(vm.keySheetOpen)
@@ -171,9 +174,28 @@ class SignInViewModelTest {
         auth.failure = SearchException(SearchException.Kind.UNAUTHORIZED, "That key wasn't accepted.")
         val vm = SignInViewModel(auth, SavedStateHandle())
         vm.openKeySheet()
-        vm.signInWithKey("bad")
+        vm.onKeyChange("bad")
+        vm.signInWithKey()
         assertEquals("That key wasn't accepted.", vm.keyError)
         assertTrue(vm.keySheetOpen)
+        assertEquals("bad", vm.key)
+
+        vm.onKeyChange("good")
+        assertNull(vm.keyError)
+    }
+
+    @Test
+    fun `a typed key stays with the view model until the sheet closes, never in saved state`() {
+        val saved = SavedStateHandle()
+        val vm = SignInViewModel(auth, saved)
+        vm.openKeySheet()
+        vm.onKeyChange("half-typed")
+        assertEquals("half-typed", vm.key)
+        assertFalse(saved.keys().any { saved.get<Any>(it) == "half-typed" })
+
+        vm.closeKeySheet()
+        assertFalse(vm.keySheetOpen)
+        assertEquals("", vm.key)
     }
 
     @Test

@@ -177,6 +177,13 @@ internal class SignInViewModel(
     var keySheetOpen by mutableStateOf(false)
         private set
 
+    /**
+     * The key typed in the sheet. Held here so it outlives rotation, and deliberately not in
+     * saved instance state: a secret must not be written to the Bundle. Process death clears it.
+     */
+    var key by mutableStateOf("")
+        private set
+
     /** Progress of a sign-in finishing with no sign-in call waiting (app restarted mid sign-in). */
     val redirect: StateFlow<RedirectState> =
         (auth as? AuthRepositoryImpl)?.redirectState ?: MutableStateFlow(RedirectState.Idle)
@@ -236,15 +243,18 @@ internal class SignInViewModel(
     fun closeKeySheet() {
         if (busy == SignInMethod.API_KEY) return
         keySheetOpen = false
+        key = ""
     }
 
-    fun clearKeyError() {
+    fun onKeyChange(value: String) {
+        key = value
         keyError = null
     }
 
-    fun signInWithKey(key: String) {
+    fun signInWithKey() {
         if (busy != null) return
         val provider = provider
+        val key = key
         if (key.isBlank()) {
             keyError = "Enter your ${provider.label} API key."
             return
@@ -255,6 +265,7 @@ internal class SignInViewModel(
             try {
                 auth.signInWithApiKey(provider, key)
                 keySheetOpen = false
+                this@SignInViewModel.key = ""
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SearchException) {
@@ -308,10 +319,11 @@ fun SignInScreen(container: AppContainer) {
     if (vm.keySheetOpen) {
         ApiKeySheet(
             provider = vm.provider,
+            key = vm.key,
             busy = vm.busy == SignInMethod.API_KEY,
             error = vm.keyError,
+            onKeyChange = vm::onKeyChange,
             onSubmit = vm::signInWithKey,
-            onEdited = vm::clearKeyError,
             onDismiss = vm::closeKeySheet,
         )
     }
@@ -762,10 +774,11 @@ private fun PillButton(
 @Composable
 private fun ApiKeySheet(
     provider: Provider,
+    key: String,
     busy: Boolean,
     error: String?,
-    onSubmit: (String) -> Unit,
-    onEdited: () -> Unit,
+    onKeyChange: (String) -> Unit,
+    onSubmit: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val currentBusy by rememberUpdatedState(busy)
@@ -782,10 +795,11 @@ private fun ApiKeySheet(
     ) {
         ApiKeySheetContent(
             provider = provider,
+            key = key,
             busy = busy,
             error = error,
+            onKeyChange = onKeyChange,
             onSubmit = onSubmit,
-            onEdited = onEdited,
             autoFocus = true,
         )
     }
@@ -794,19 +808,18 @@ private fun ApiKeySheet(
 @Composable
 internal fun ApiKeySheetContent(
     provider: Provider,
+    key: String,
     busy: Boolean,
     error: String?,
-    onSubmit: (String) -> Unit,
-    onEdited: () -> Unit,
+    onKeyChange: (String) -> Unit,
+    onSubmit: () -> Unit,
     autoFocus: Boolean,
-    initialKey: String = "",
 ) {
     val colors = AppTheme.colors
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val focus = remember { FocusRequester() }
-    var key by rememberSaveable { mutableStateOf(initialKey) }
     var visible by rememberSaveable { mutableStateOf(false) }
     var linkError by remember { mutableStateOf<String?>(null) }
 
@@ -831,10 +844,7 @@ internal fun ApiKeySheetContent(
 
         OutlinedTextField(
             value = key,
-            onValueChange = {
-                key = it
-                onEdited()
-            },
+            onValueChange = onKeyChange,
             modifier = Modifier.fillMaxWidth().focusRequester(focus),
             enabled = !busy,
             label = { Text("API key") },
@@ -848,7 +858,7 @@ internal fun ApiKeySheetContent(
                 autoCorrectEnabled = false,
                 imeAction = ImeAction.Done,
             ),
-            keyboardActions = KeyboardActions(onDone = { onSubmit(key) }),
+            keyboardActions = KeyboardActions(onDone = { onSubmit() }),
             shape = MaterialTheme.shapes.medium,
             colors = OutlinedTextFieldDefaults.colors(
                 unfocusedBorderColor = colors.borderStrong,
@@ -865,10 +875,7 @@ internal fun ApiKeySheetContent(
                                     val pasted = clipboard.getClipEntry()?.clipData
                                         ?.takeIf { it.itemCount > 0 }
                                         ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
-                                    if (!pasted.isNullOrEmpty()) {
-                                        key = pasted
-                                        onEdited()
-                                    }
+                                    if (!pasted.isNullOrEmpty()) onKeyChange(pasted)
                                 }
                             },
                             enabled = !busy,
@@ -913,7 +920,7 @@ internal fun ApiKeySheetContent(
 
         Spacer(Modifier.height(12.dp))
         Button(
-            onClick = { onSubmit(key) },
+            onClick = onSubmit,
             enabled = !busy,
             modifier = Modifier.fillMaxWidth().height(52.dp),
             shape = CircleShape,
@@ -997,12 +1004,12 @@ private fun ApiKeySheetPreview() {
         Surface(color = AppTheme.colors.surfaceRaised) {
             ApiKeySheetContent(
                 provider = Provider.BRAVE,
+                key = "demo-key",
                 busy = false,
                 error = "Brave Search didn't accept that API key.",
+                onKeyChange = {},
                 onSubmit = {},
-                onEdited = {},
                 autoFocus = false,
-                initialKey = "demo-key",
             )
         }
     }
