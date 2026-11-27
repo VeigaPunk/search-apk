@@ -349,13 +349,13 @@ internal fun SignInContent(
     // Keep the last message on screen while the notice fades out.
     var shownError by remember { mutableStateOf(error) }
     if (error != null) shownError = error
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // Insets outside the scroll, so scrolled content stops at the status bar instead of passing under it.
+    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
         Column(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .heightIn(min = maxHeight)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
