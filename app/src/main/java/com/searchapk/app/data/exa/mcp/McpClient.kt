@@ -186,6 +186,7 @@ internal class McpClient(
     private suspend fun listTools(session: McpSession): Map<String, McpTool> {
         val tools = LinkedHashMap<String, McpTool>()
         var cursor: String? = null
+        val cursors = HashSet<String>()
         do {
             val params = cursor?.let { buildJsonObject { put("cursor", it) } }
             val result = request(session, "tools/list", params, requestClient, null)
@@ -194,7 +195,8 @@ internal class McpClient(
                 val name = tool["name"].asString ?: return@forEach
                 tools[name] = McpTool(name, tool["inputSchema"].asObject)
             }
-            cursor = result["nextCursor"].asString
+            // A blank or already-seen cursor would page for ever; what has been listed so far is the list.
+            cursor = result["nextCursor"].asString?.takeIf { it.isNotEmpty() && cursors.add(it) }
         } while (cursor != null)
         return tools
     }

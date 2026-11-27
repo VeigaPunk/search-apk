@@ -9,7 +9,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.EventListener
@@ -76,5 +81,18 @@ class McpClientTest {
         delay(300)
         assertTrue(server.toolCalls(WEB_SEARCH).isEmpty())
         assertTrue(server.calls("notifications/cancelled").isEmpty())
+    }
+
+    @Test
+    fun aRepeatedToolsListCursorEndsThePaging() = runBlocking {
+        val page = JsonObject(
+            testJson.parseToJsonElement(McpFixtures.TOOLS_LIST_OAUTH_RESULT).jsonObject + ("nextCursor" to JsonPrimitive("page-2")),
+        ).toString()
+        server.intercept = { rpc -> if (rpc.method == "tools/list") server.result(rpc, page) else null }
+
+        val tools = withContext(Dispatchers.Default) { withTimeout(5_000) { client().tools() } }
+
+        assertTrue(WEB_SEARCH in tools)
+        assertEquals(listOf(null, "page-2"), server.calls("tools/list").map { it.params?.get("cursor").asString })
     }
 }
