@@ -36,6 +36,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -103,15 +104,19 @@ private fun HomeContent(
         // Height of the tab's content area before the keyboard takes its share.
         val suggestionCount = if (maxHeight < 560.dp) 3 else 4
         Column(Modifier.fillMaxSize().imePadding()) {
-            Row(
-                Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AccountButton(auth, onClick = onAccount)
-            }
+            // Header and hero share what the ask bar leaves, so a landscape keyboard squeezes
+            // them out instead of pushing the ask bar's controls under the keyboard.
+            Column(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                Row(
+                    Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AccountButton(auth, onClick = onAccount)
+                }
 
-            HomeHero(Modifier.weight(1f).fillMaxWidth())
+                HomeHero(Modifier.weight(1f).fillMaxWidth())
+            }
 
             AnimatedVisibility(
                 visible = query.isEmpty() && !imeVisible,
