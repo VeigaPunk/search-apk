@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -136,20 +137,24 @@ private fun DiscoverContent(
 ) {
     val colors = AppTheme.colors
     val feed = state.feed
-    // One position per topic, saved as scroll index and pixel offset across rotation.
+    // One position per topic, saved with LazyListState's own saver across rotation and process death.
     val listStates = rememberSaveable(
         saver = mapSaver(
             save = { states -> states.mapKeys { (topic, _) -> topic.name }.mapValues { (_, state) -> with(LazyListState.Saver) { save(state) } } },
             restore = { saved ->
                 mutableStateMapOf<DiscoverTopic, LazyListState>().apply {
                     saved.forEach { (topic, value) ->
-                        (value as? IntArray)?.takeIf { it.size == 2 }?.let { (index, offset) -> put(DiscoverTopic.valueOf(topic), LazyListState(index, offset)) }
+                        @Suppress("UNCHECKED_CAST")
+                        val restored = value?.let { (LazyListState.Saver as Saver<LazyListState, Any>).restore(it) } ?: return@forEach
+                        put(DiscoverTopic.valueOf(topic), restored)
                     }
                 }
             },
         ),
     ) { mutableStateMapOf<DiscoverTopic, LazyListState>() }
     val listState = listStates.getOrPut(state.topic) { LazyListState() }
+    // The short skeleton would clamp a position restored after process death; it gets its own state.
+    val skeletonState = remember { LazyListState() }
     val pullState = rememberPullToRefreshState()
 
     Column(Modifier.fillMaxSize()) {
@@ -193,7 +198,7 @@ private fun DiscoverContent(
             key(state.topic) {
                 LazyColumn(
                     Modifier.fillMaxSize(),
-                    state = listState,
+                    state = if (feed.items != null) listState else skeletonState,
                     contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
                     userScrollEnabled = feed.items != null || feed.error != null,
                 ) {
