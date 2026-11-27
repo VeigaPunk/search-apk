@@ -177,11 +177,17 @@ internal fun AnswerSkeleton(modifier: Modifier = Modifier) {
 }
 
 @Composable
-internal fun AnswerSection(answer: String, sources: List<Source>, onOpenLink: (String) -> Unit, modifier: Modifier = Modifier) {
+internal fun AnswerSection(
+    answer: String,
+    sources: List<Source>,
+    streaming: Boolean,
+    onOpenLink: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Column(modifier.fillMaxWidth().padding(horizontal = PageMargin)) {
         AnswerHeader()
         SelectionContainer {
-            AnswerMarkdown(answer, sources, onOpenLink, Modifier.fillMaxWidth())
+            AnswerMarkdown(answer, sources, streaming, onOpenLink, Modifier.fillMaxWidth())
         }
     }
 }

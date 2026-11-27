@@ -93,6 +93,35 @@ class CitationsTest {
     }
 
     @Test
+    fun `finished answer without sources removes markers without duplicate spaces`() {
+        assertEquals(
+            "Sales rose. Costs fell.\n\nA third claim.",
+            Citations.displayable("Sales rose [1]. Costs fell[2][3].\n\nA third claim [4].", sourceCount = 0, streaming = false),
+        )
+    }
+
+    @Test
+    fun `finished answer removes only unmatched markers`() {
+        assertEquals(
+            "First [1], second [2], grouped [1], absent. Zero [0].",
+            Citations.displayable("First [1], second [2], grouped [1, 3], absent [3]. Zero [0].", 2, streaming = false),
+        )
+    }
+
+    @Test
+    fun `streaming answer keeps unmatched markers`() {
+        val text = "Partial [1], then [2][3]."
+        assertEquals(text, Citations.displayable(text, sourceCount = 0, streaming = true))
+    }
+
+    @Test
+    fun `finished answer does not remove bracketed numbers from code or links`() {
+        val text = "Inline `[1]`, a [1](https://a.example), and a [reference][1].\n\n" +
+            "```text\nvalues[2]\n```\n\n[1]: https://a.example\n"
+        assertEquals(text, Citations.displayable(text, sourceCount = 0, streaming = false))
+    }
+
+    @Test
     fun `citation numbers are read back only from citation links`() {
         assertEquals(12, Citations.numberOf("citation:12"))
         assertNull(Citations.numberOf("https://example.com"))

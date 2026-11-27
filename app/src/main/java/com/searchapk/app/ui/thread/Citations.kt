@@ -24,6 +24,10 @@ internal object Citations {
     fun renumber(markdown: String, mapping: (Int) -> Int?) =
         rewrite(markdown, Int.MAX_VALUE) { n -> mapping(n)?.let { "[$it]" }.orEmpty() }
 
+    /** Finished answers hide markers whose sources never arrived; streaming answers remain verbatim. */
+    fun displayable(markdown: String, sourceCount: Int, streaming: Boolean): String =
+        if (streaming) markdown else renumber(markdown) { n -> n.takeIf { it == 0 || it <= sourceCount } }
+
     private fun rewrite(markdown: String, sourceCount: Int, mapping: (Int) -> String): String {
         if ('[' !in markdown) return markdown
         val definitions = referenceLabels(markdown)

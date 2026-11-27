@@ -466,7 +466,13 @@ private fun LazyItemScope.PageRowContent(
         RowKind.PROGRESS -> ProgressLine(turn.statusMessage, modifier)
         RowKind.SOURCES -> SourcesSection(turn.sources, onOpenSource = openSource, onShowAll = onShowSources, modifier = modifier)
         RowKind.SKELETON -> AnswerSkeleton(modifier)
-        RowKind.ANSWER -> AnswerSection(turn.answer, turn.sources, callbacks.onOpenLink, modifier)
+        RowKind.ANSWER -> AnswerSection(
+            turn.answer,
+            turn.sources,
+            turn.status == TurnStatus.STREAMING,
+            callbacks.onOpenLink,
+            modifier,
+        )
         RowKind.IMAGES -> ImageStrip(turn.sources.filter { !it.image.isNullOrBlank() }, openSource, modifier)
         RowKind.ERROR -> ErrorNotice(
             message = turn.error ?: "Something went wrong while answering.",

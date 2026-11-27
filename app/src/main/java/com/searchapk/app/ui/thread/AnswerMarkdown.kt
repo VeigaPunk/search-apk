@@ -55,12 +55,15 @@ private const val NNBSP = '\u202F'
 internal fun AnswerMarkdown(
     answer: String,
     sources: List<Source>,
+    streaming: Boolean,
     onOpenLink: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = AppTheme.colors
     val type = MaterialTheme.typography
-    val text = remember(answer, sources.size) { Citations.linkify(answer, sources.size) }
+    val text = remember(answer, sources.size, streaming) {
+        Citations.linkify(Citations.displayable(answer, sources.size, streaming), sources.size)
+    }
 
     val currentSources by rememberUpdatedState(sources)
     val currentOpen by rememberUpdatedState(onOpenLink)
