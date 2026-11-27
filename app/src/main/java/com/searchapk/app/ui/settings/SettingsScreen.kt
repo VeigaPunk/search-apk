@@ -316,11 +316,17 @@ internal fun SettingsContent(
             }
 
             Section("About") {
-                SettingRow(
-                    icon = Icons.Outlined.Info,
-                    title = "Version",
-                    trailing = { Text(version, style = MaterialTheme.typography.bodyMedium, color = colors.textMuted) },
-                )
+                // Like ErrorNotice: when the row is narrow for the font scale, the value goes under the
+                // label instead of squeezing it until words break.
+                BoxWithConstraints {
+                    val stacked = maxWidth < 300.dp * LocalDensity.current.fontScale
+                    SettingRow(
+                        icon = Icons.Outlined.Info,
+                        title = "Version",
+                        subtitle = version.takeIf { stacked },
+                        trailing = { if (!stacked) Text(version, style = MaterialTheme.typography.bodyMedium, color = colors.textMuted) },
+                    )
+                }
                 RowDivider()
                 SettingRow(
                     icon = Icons.Outlined.Description,
@@ -371,36 +377,36 @@ internal fun SettingsContent(
 private fun AccountCard(session: Session) {
     val colors = AppTheme.colors
     Card {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            when (session) {
-                is Session.Account -> AccountAvatar(session, 48.dp)
-                is Session.ApiKey -> Box(
-                    Modifier.size(48.dp).clip(CircleShape).background(colors.accentSoft),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Outlined.Key, contentDescription = null, tint = colors.accent, modifier = Modifier.size(22.dp))
+        BoxWithConstraints {
+            // Like ErrorNotice: when the card is narrow for the font scale, the key goes under the
+            // provider name instead of squeezing it until words break.
+            val stacked = maxWidth < 300.dp * LocalDensity.current.fontScale
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                when (session) {
+                    is Session.Account -> AccountAvatar(session, 48.dp)
+                    is Session.ApiKey -> Box(
+                        Modifier.size(48.dp).clip(CircleShape).background(colors.accentSoft),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Outlined.Key, contentDescription = null, tint = colors.accent, modifier = Modifier.size(22.dp))
+                    }
                 }
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                val headline = sessionHeadline(session)
-                // Provider names are long in a monospace face; wrap them rather than cut them at large font scales.
-                Text(headline.title, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(2.dp))
-                Text(headline.subtitle, style = MaterialTheme.typography.bodyMedium, color = colors.textMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            }
-            if (session is Session.ApiKey) {
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    session.keyPreview,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMono),
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .clip(MaterialTheme.shapes.small)
-                        .background(colors.surfaceSunken)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                )
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    val headline = sessionHeadline(session)
+                    // Provider names are long in a monospace face; wrap them rather than cut them at large font scales.
+                    Text(headline.title, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(2.dp))
+                    Text(headline.subtitle, style = MaterialTheme.typography.bodyMedium, color = colors.textMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    if (session is Session.ApiKey && stacked) {
+                        Spacer(Modifier.height(6.dp))
+                        KeyPreview(session.keyPreview)
+                    }
+                }
+                if (session is Session.ApiKey && !stacked) {
+                    Spacer(Modifier.width(8.dp))
+                    KeyPreview(session.keyPreview)
+                }
             }
         }
         RowDivider()
@@ -415,6 +421,21 @@ private fun AccountCard(session: Session) {
             }
         }
     }
+}
+
+@Composable
+private fun KeyPreview(preview: String) {
+    val colors = AppTheme.colors
+    Text(
+        preview,
+        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMono),
+        color = colors.textMuted,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(MaterialTheme.shapes.small)
+            .background(colors.surfaceSunken)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    )
 }
 
 private class AnswerRoute(val icon: ImageVector, val title: String, val explanation: String)
