@@ -2,11 +2,14 @@
 <!--
     Fixture build only: the fixture server runs on the emulator host
     (http://10.0.2.2:<fixturePort>, 8787 by default), so this variant allows
-    cleartext HTTP. The debug and release manifests keep the platform default
-    (cleartext disabled).
+    cleartext HTTP. The main manifest turns it off for every other build: on
+    Android 8.0 and 8.1 the platform default would allow it.
 -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
-    <application android:usesCleartextTraffic="true" />
+    <application
+        android:usesCleartextTraffic="true"
+        tools:replace="android:usesCleartextTraffic" />
 
 </manifest>
