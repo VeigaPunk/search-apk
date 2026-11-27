@@ -1,12 +1,14 @@
 package com.searchapk.app
 
 import android.content.Context
+import android.util.Log
 import com.searchapk.app.core.AuthRepository
 import com.searchapk.app.core.SearchBackend
 import com.searchapk.app.core.SettingsRepository
 import com.searchapk.app.core.ThreadEngine
 import com.searchapk.app.core.ThreadRepository
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,7 +17,15 @@ import okhttp3.OkHttpClient
 
 /** Manual DI: one instance per process, created in [SearchApp.onCreate]. */
 class AppContainer(context: Context) {
-    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /**
+     * Outlives every screen. A failure nothing caught is logged instead of ending the process.
+     * Only the exception type and frames are logged: messages can quote tokens or keys.
+     */
+    val appScope: CoroutineScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e ->
+            Log.e("Search", "Background task failed: ${e.javaClass.name}\n${e.stackTrace.take(12).joinToString("\n") { "  at $it" }}")
+        },
+    )
 
     /** Image requests may follow redirects to a CDN. Provider credentials must not. */
     val http: OkHttpClient = OkHttpClient.Builder()
