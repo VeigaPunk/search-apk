@@ -127,7 +127,6 @@ dependencies {
     implementation(libs.coil.network.okhttp)
 
     implementation(libs.markdown.renderer.m3)
-    implementation(libs.markdown.renderer.coil3)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
