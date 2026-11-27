@@ -2,6 +2,7 @@ package com.searchapk.app.core
 
 import android.app.Activity
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 interface AuthRepository {
@@ -58,11 +59,20 @@ interface SearchBackend {
 interface ThreadRepository {
     /** All threads, most recently updated first. */
     val threads: StateFlow<List<SearchThread>>
+
+    /**
+     * False until the stored threads have been read; before that an empty [threads] does not mean
+     * "no threads". A store with nothing to read is loaded from the start.
+     */
+    val loaded: StateFlow<Boolean> get() = ALWAYS_LOADED
+
     fun thread(id: String): Flow<SearchThread?>
     suspend fun upsert(thread: SearchThread)
     suspend fun delete(id: String)
     suspend fun clear()
 }
+
+private val ALWAYS_LOADED: StateFlow<Boolean> = MutableStateFlow(true)
 
 /** Runs questions in application scope so answers keep streaming when the screen changes. */
 interface ThreadEngine {

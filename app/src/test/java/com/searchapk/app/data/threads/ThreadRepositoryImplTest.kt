@@ -19,6 +19,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -165,6 +166,23 @@ class ThreadRepositoryImplTest {
         val reopened = repository()
         advanceUntilIdle()
         assertEquals(listOf(added, saved), reopened.threads.value)
+    }
+
+    @Test
+    fun `the store reports loaded only after it has been read`() = runTest {
+        repository().upsert(thread("saved", 1, turn("s")))
+        advanceUntilIdle()
+        var failing = true
+        val repo = repositoryWithReadFailure { failing }
+        assertFalse(repo.loaded.value)
+        advanceUntilIdle()
+        // Unreadable: the empty list is not "no threads".
+        assertFalse(repo.loaded.value)
+
+        failing = false
+        repo.upsert(thread("added", 2, turn("a")))
+        assertTrue(repo.loaded.value)
+        assertEquals(listOf("added", "saved"), repo.threads.value.map { it.id })
     }
 
     @Test

@@ -60,7 +60,11 @@ class ThreadRepositoryImpl internal constructor(
     override val threads: StateFlow<List<SearchThread>> = state.asStateFlow()
 
     /** Completes after the initial load attempt, even if the file is temporarily unreadable. */
-    private val loaded = CompletableDeferred<Unit>()
+    private val loadAttempted = CompletableDeferred<Unit>()
+
+    /** True once the file has been read (or cleared); stays false while it is unreadable. */
+    private val read = MutableStateFlow(false)
+    override val loaded: StateFlow<Boolean> = read.asStateFlow()
     private val dirty = Channel<Unit>(Channel.CONFLATED)
     private val fileLock = Mutex()
 
@@ -80,7 +84,7 @@ class ThreadRepositoryImpl internal constructor(
             } catch (e: IOException) {
                 Log.w(TAG, "Could not load threads; retaining the original store", e)
             }
-            loaded.complete(Unit)
+            loadAttempted.complete(Unit)
             var failures = 0
             while (true) {
                 dirty.receive()
@@ -91,7 +95,7 @@ class ThreadRepositoryImpl internal constructor(
     }
 
     override fun thread(id: String): Flow<SearchThread?> = flow {
-        loaded.await()
+        loadAttempted.await()
         emitAll(state.map { list -> list.firstOrNull { it.id == id } })
     }.distinctUntilChanged()
 
@@ -114,7 +118,7 @@ class ThreadRepositoryImpl internal constructor(
     }
 
     override suspend fun clear() {
-        loaded.await()
+        loadAttempted.await()
         withContext(io) {
             fileLock.withLock {
                 synchronized(mutationLock) {
@@ -122,6 +126,7 @@ class ThreadRepositoryImpl internal constructor(
                     state.value = emptyList()
                 }
                 needsReload = false
+                read.value = true
                 try {
                     deleteQuarantines()
                     writeSnapshot(emptyList())
@@ -145,7 +150,7 @@ class ThreadRepositoryImpl internal constructor(
      * in memory only: [write] skips the file, so an existing library is never overwritten unread.
      */
     private suspend fun awaitWritable() {
-        loaded.await()
+        loadAttempted.await()
         if (needsReload) withContext(io) {
             fileLock.withLock {
                 if (needsReload) {
@@ -183,6 +188,8 @@ class ThreadRepositoryImpl internal constructor(
             next
         }
         needsReload = false
+        // After the threads, so no reader sees "loaded" with the list still empty.
+        read.value = true
         if (merged != stored) dirty.trySend(Unit)
     }
 

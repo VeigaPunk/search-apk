@@ -7,6 +7,7 @@ import com.searchapk.app.core.Focus
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.SearchThread
 import com.searchapk.app.core.Source
+import com.searchapk.app.core.ThreadRepository
 import com.searchapk.app.core.Turn
 import com.searchapk.app.core.TurnStatus
 import com.searchapk.app.ui.home.FakeEngine
@@ -17,6 +18,7 @@ import java.time.ZonedDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -54,7 +56,7 @@ class LibraryViewModelTest {
         updatedAt = updatedAt,
     )
 
-    private fun TestScope.viewModel(threads: FakeThreads, engine: FakeEngine = FakeEngine(), saved: SavedStateHandle = SavedStateHandle()) =
+    private fun TestScope.viewModel(threads: ThreadRepository, engine: FakeEngine = FakeEngine(), saved: SavedStateHandle = SavedStateHandle()) =
         LibraryViewModel(
             threads,
             engine,
@@ -64,6 +66,23 @@ class LibraryViewModelTest {
             deleteScope = CoroutineScope(Job() + main.dispatcher),
             savedState = saved,
         )
+
+    /** A store whose file has not been read yet. */
+    private class UnreadThreads : ThreadRepository by FakeThreads() {
+        override val loaded = MutableStateFlow(false)
+    }
+
+    @Test
+    fun beforeTheStoreIsReadTheLibraryIsLoadingNotEmpty() = runTest {
+        val repo = UnreadThreads()
+        val vm = viewModel(repo)
+
+        assertFalse(vm.state.value.loaded)
+
+        repo.loaded.value = true
+        assertTrue(vm.state.value.loaded)
+        assertTrue(vm.state.value.empty)
+    }
 
     @Test
     fun threadsAreGroupedByCalendarDayNewestFirst() = runTest {

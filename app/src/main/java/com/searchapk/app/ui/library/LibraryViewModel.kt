@@ -66,7 +66,9 @@ class LibraryViewModel(
     private val rowCache = HashMap<String, Pair<Long, RowContent>>()
 
     val state: StateFlow<LibraryUiState> =
-        combine(threads.threads, queryFlow, hidden, tick) { all, q, gone, _ ->
+        combine(threads.threads, threads.loaded, queryFlow, hidden, tick) { all, ready, q, gone, _ ->
+            // An empty list before the store has been read is not an empty library.
+            if (!ready) return@combine LibraryUiState(empty = all.isEmpty(), loaded = false)
             val visible = if (gone.isEmpty()) all else all.filterNot { it.id in gone }
             rowCache.keys.retainAll(visible.mapTo(HashSet()) { it.id })
             buildLibrary(visible, q, clock(), zone, ::cachedContent)
