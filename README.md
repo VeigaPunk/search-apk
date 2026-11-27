@@ -285,6 +285,7 @@ text in the query:
 | `fixture:402` | HTTP 402 `OUT_OF_CREDITS` |
 | `fixture:slow` | 300 ms between deltas, for testing Stop |
 | `fixture:short` | a one-sentence answer with 2 citations and no markers |
+| `fixture:links` | a one-sentence answer with an https link, a `file:` link and an `intent:` link; the app opens only the https one |
 
 `POST /answer` with `"stream": true` replays a long Markdown answer (headings, list,
 table, fenced code, inline citations) as OpenAI-style delta chunks with 25–40 ms
@@ -539,6 +540,8 @@ The app's own code is released under the [MIT License](LICENSE).
 
 The APK bundles third-party work under its own terms, shown in the app under
 Settings → Open-source licences: JetBrains Mono (SIL Open Font License 1.1,
-`app/src/main/assets/licenses/JetBrainsMono-OFL.txt`) and the Kotlin, kotlinx, AndroidX
+`app/src/main/assets/licenses/JetBrainsMono-OFL.txt`), the Kotlin, kotlinx, AndroidX
 and Jetpack Compose, OkHttp, Okio, Coil and Markdown renderer libraries (Apache License
-2.0, `app/src/main/assets/licenses/Apache-2.0.txt`).
+2.0, `app/src/main/assets/licenses/Apache-2.0.txt`), and the Protocol Buffers runtime
+shipped inside AndroidX DataStore (BSD 3-Clause License, Copyright 2008 Google Inc.,
+`app/src/main/assets/licenses/protobuf-BSD-3-Clause.txt`).
