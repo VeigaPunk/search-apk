@@ -7,7 +7,6 @@ import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import android.util.Log
 import java.io.File
-import java.nio.BufferUnderflowException
 import java.nio.ByteBuffer
 import java.security.KeyStore
 import javax.crypto.AEADBadTagException
@@ -34,8 +33,9 @@ internal class KeystoreAuthStore(context: Context, private val json: Json) : Aut
         } catch (_: java.io.FileNotFoundException) {
             return AuthRecord()
         }
+        val envelope = parseEnvelope(bytes) ?: return discard("not a version-$FORMAT_VERSION record")
         // Only exception types are logged: a JSON decoding message quotes the decrypted input, tokens included.
-        val error = try {
+        val plain = try {
             // Never create the key here: the Keystore reports a key as missing on any lookup error
             // (AndroidKeyStoreSpi.engineContainsAlias), and a new key would replace the real one.
             val key = existingKey()
@@ -43,19 +43,27 @@ internal class KeystoreAuthStore(context: Context, private val json: Json) : Aut
                 Log.w(TAG, "Auth record key not found, signed out for now")
                 return AuthRecord()
             }
-            return json.decodeFromString(AuthRecord.serializer(), decrypt(bytes, key).decodeToString())
+            decrypt(envelope, key)
         } catch (e: Exception) {
-            e
+            when (decryptFailure(e)) {
+                DecryptFailure.KEY_INVALIDATED -> {
+                    deleteKey()
+                    return discard(e.javaClass.name)
+                }
+                DecryptFailure.WRONG_KEY -> return discard(e.javaClass.name)
+                DecryptFailure.MAY_PASS -> {
+                    // Keep the record and the key, and try again next launch.
+                    Log.w(TAG, "Could not read auth record, signed out for now (${e.javaClass.name})")
+                    return AuthRecord()
+                }
+            }
         }
-        if (isPermanentlyUnreadable(error)) {
-            // The key was invalidated or replaced, or the record is damaged: unreadable for good.
-            Log.w(TAG, "Discarding unreadable auth record (${error.javaClass.name})")
-            file.delete()
-        } else {
-            // Possibly a passing Keystore failure: keep the record and try again next launch.
-            Log.w(TAG, "Could not read auth record, signed out for now (${error.javaClass.name})")
+        return try {
+            json.decodeFromString(AuthRecord.serializer(), plain.decodeToString())
+        } catch (e: IllegalArgumentException) {
+            // kotlinx.serialization's SerializationException: the decrypted bytes are not a record.
+            discard(e.javaClass.name)
         }
-        return AuthRecord()
     }
 
     override fun save(record: AuthRecord) {
@@ -70,12 +78,21 @@ internal class KeystoreAuthStore(context: Context, private val json: Json) : Aut
         }
     }
 
+    /** Deletes a record that can never be read, and starts signed out. */
+    private fun discard(reason: String): AuthRecord {
+        Log.w(TAG, "Discarding unreadable auth record ($reason)")
+        file.delete()
+        return AuthRecord()
+    }
+
     private fun encrypt(plain: ByteArray): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION).apply {
             init(Cipher.ENCRYPT_MODE, existingKey() ?: newKey())
             updateAAD(AAD)
         }
         val iv = cipher.iv
+        // Never write a record that parseEnvelope would reject.
+        check(iv.size == GCM_IV_BYTES) { "Unexpected GCM IV length ${iv.size}" }
         val sealed = cipher.doFinal(plain)
         return ByteBuffer.allocate(2 + iv.size + sealed.size)
             .put(FORMAT_VERSION)
@@ -85,16 +102,12 @@ internal class KeystoreAuthStore(context: Context, private val json: Json) : Aut
             .array()
     }
 
-    private fun decrypt(bytes: ByteArray, key: SecretKey): ByteArray {
-        val buffer = ByteBuffer.wrap(bytes)
-        require(buffer.get() == FORMAT_VERSION) { "Unknown auth record format" }
-        val iv = ByteArray(buffer.get().toInt()).also { buffer.get(it) }
-        val sealed = ByteArray(buffer.remaining()).also { buffer.get(it) }
+    private fun decrypt(envelope: SealedRecord, key: SecretKey): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION).apply {
-            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
+            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BYTES * 8, envelope.iv))
             updateAAD(AAD)
         }
-        return cipher.doFinal(sealed)
+        return cipher.doFinal(envelope.sealed)
     }
 
     private fun existingKey(): SecretKey? {
@@ -114,28 +127,60 @@ internal class KeystoreAuthStore(context: Context, private val json: Json) : Aut
         return generator.generateKey()
     }
 
+    /** Removes a key the Keystore reported permanently invalidated, so the next save creates a new one. */
+    private fun deleteKey() {
+        try {
+            KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(KEY_ALIAS)
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not delete the invalidated auth key (${e.javaClass.name})")
+        }
+    }
+
     private companion object {
         const val TAG = "KeystoreAuthStore"
         const val FILE_NAME = "auth.bin"
         const val KEYSTORE = "AndroidKeyStore"
         const val KEY_ALIAS = "com.searchapk.app.auth.v1"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
-        const val TAG_BITS = 128
-        const val FORMAT_VERSION: Byte = 1
         val AAD = "searchapk-auth-record".encodeToByteArray()
     }
 }
 
+private const val FORMAT_VERSION: Byte = 1
+private const val GCM_IV_BYTES = 12
+private const val GCM_TAG_BYTES = 16
+
+/** A stored record split per the file layout: its GCM IV, and the ciphertext with the tag at its end. */
+internal class SealedRecord(val iv: ByteArray, val sealed: ByteArray)
+
 /**
- * Whether [error], thrown while decrypting or decoding the stored record, means it can never be
- * read: the key was invalidated, the key under the alias is not the one that sealed the record (it
- * fails the GCM tag check), or the bytes are not a record (unknown format, truncated, undecodable
- * JSON). Anything else, such as a Keystore that is busy, locked or failing for the moment
- * (including [java.security.UnrecoverableKeyException], which it also uses for passing errors), may pass.
+ * Splits [bytes] per the file layout, or returns null when they cannot be a version-1 record: another
+ * version, an IV other than the 12 bytes GCM uses here, or too short to hold the 16-byte tag. Checked
+ * before the Keystore sees the bytes, so a damaged file is discarded instead of failing in the provider.
  */
-internal fun isPermanentlyUnreadable(error: Throwable): Boolean = when (error) {
-    is KeyPermanentlyInvalidatedException, is AEADBadTagException -> true
-    // IllegalArgumentException covers the format check and kotlinx.serialization's SerializationException.
-    is BufferUnderflowException, is NegativeArraySizeException, is IllegalArgumentException -> true
-    else -> false
+internal fun parseEnvelope(bytes: ByteArray): SealedRecord? {
+    val ivEnd = 2 + GCM_IV_BYTES
+    if (bytes.size < ivEnd + GCM_TAG_BYTES || bytes[0] != FORMAT_VERSION || bytes[1].toInt() != GCM_IV_BYTES) return null
+    return SealedRecord(bytes.copyOfRange(2, ivEnd), bytes.copyOfRange(ivEnd, bytes.size))
+}
+
+/** What a failure to decrypt a well-formed record means for the record and its key. */
+internal enum class DecryptFailure {
+    /** The Keystore reported the key permanently invalidated: drop the record and the key. */
+    KEY_INVALIDATED,
+
+    /** The key under the alias did not seal this record (GCM tag mismatch): drop the record, keep the key. */
+    WRONG_KEY,
+
+    /**
+     * Anything else may pass: a Keystore that is busy, locked or failing for the moment, including
+     * [java.security.UnrecoverableKeyException], which it also uses for passing errors. Keep both.
+     */
+    MAY_PASS,
+}
+
+internal fun decryptFailure(error: Throwable): DecryptFailure = when (error) {
+    is KeyPermanentlyInvalidatedException -> DecryptFailure.KEY_INVALIDATED
+    is AEADBadTagException -> DecryptFailure.WRONG_KEY
+    else -> DecryptFailure.MAY_PASS
 }
