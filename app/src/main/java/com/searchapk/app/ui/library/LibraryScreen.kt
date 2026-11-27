@@ -72,7 +72,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.input.ImeAction
@@ -165,7 +167,7 @@ private fun LibraryContent(
                     "Library",
                     style = MaterialTheme.typography.headlineMedium,
                     color = AppTheme.colors.textPrimary,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).semantics { heading() },
                 )
                 AccountButton(auth, onClick = onAccount)
             }
@@ -296,6 +298,7 @@ private fun ThreadRow(row: LibraryRow, onOpen: () -> Unit, onDelete: () -> Unit)
             .background(colors.background)
             .combinedClickable(
                 onClickLabel = "Open thread",
+                role = Role.Button,
                 onLongClickLabel = "More options",
                 onLongClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)

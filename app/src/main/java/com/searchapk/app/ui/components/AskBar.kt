@@ -163,7 +163,7 @@ fun AskBar(
                 .background(colors.surfaceRaised)
                 .border(1.dp, if (fieldFocused) colors.borderStrong else colors.border, shape)
                 // Empty card space belongs to the text field; child chips and send still win.
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { focusInput() }
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClickLabel = "Type a question") { focusInput() }
                 .padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 8.dp),
         ) {
             BasicTextField(
@@ -207,7 +207,7 @@ fun AskBar(
         Row(
             Modifier
                 .fillMaxWidth()
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { focusInput() },
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClickLabel = "Type a question") { focusInput() },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {

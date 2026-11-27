@@ -86,6 +86,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -365,7 +366,7 @@ internal fun SignInContent(
                 Modifier.padding(vertical = 40.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                AppWordmark(height = 52.dp)
+                AppWordmark(Modifier.semantics { heading() }, height = 52.dp)
                 Spacer(Modifier.height(20.dp))
                 Text(
                     "Ask anything. Get answers built from the best of the web.",

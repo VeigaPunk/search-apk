@@ -58,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -166,7 +167,7 @@ private fun DiscoverContent(
                 "Discover",
                 style = MaterialTheme.typography.headlineMedium,
                 color = colors.textPrimary,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics { heading() },
             )
             AccountButton(auth, onClick = onAccount)
         }
@@ -290,7 +291,7 @@ private fun HeroStory(item: DiscoverItem, time: String?, opening: Boolean, onOpe
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
             .clip(MaterialTheme.shapes.large)
-            .clickable(enabled = !opening, onClickLabel = "Ask about this story", onClick = onOpen)
+            .clickable(enabled = !opening, onClickLabel = "Ask about this story", role = Role.Button, onClick = onOpen)
             .padding(horizontal = 8.dp, vertical = 8.dp),
     ) {
         if (item.image != null) {
@@ -319,7 +320,7 @@ private fun CompactStory(item: DiscoverItem, time: String?, opening: Boolean, on
     Column(
         Modifier
             .fillMaxWidth()
-            .clickable(enabled = !opening, onClickLabel = "Ask about this story", onClick = onOpen)
+            .clickable(enabled = !opening, onClickLabel = "Ask about this story", role = Role.Button, onClick = onOpen)
             .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
     ) {
         Row {

@@ -75,6 +75,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
@@ -233,7 +235,7 @@ internal fun SettingsContent(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
-                title = { Text("Settings", style = MaterialTheme.typography.titleLarge) },
+                title = { Text("Settings", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() }) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -514,7 +516,7 @@ private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) 
             title,
             style = MaterialTheme.typography.labelMedium,
             color = AppTheme.colors.textMuted,
-            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp).semantics { heading() },
         )
         Card(content = content)
     }
@@ -631,7 +633,7 @@ private fun LicensesSheet(onDismiss: () -> Unit) {
                 "Open-source licences",
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.textPrimary,
-                modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 16.dp),
+                modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 16.dp).semantics { heading() },
             )
             Column(
                 Modifier
@@ -651,7 +653,7 @@ private fun LicensesSheet(onDismiss: () -> Unit) {
 @Composable
 private fun LicenseEntry(title: String, summary: String, text: String?) {
     val colors = AppTheme.colors
-    Text(title, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+    Text(title, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, modifier = Modifier.semantics { heading() })
     Text(summary, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
     Spacer(Modifier.height(12.dp))
     Text(
