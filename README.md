@@ -68,7 +68,10 @@ it is API key only; with no account route, the key button is its only and theref
 primary route.
 
 Parallel uses the OAuth device authorization grant (RFC 8628) on
-`platform.parallel.ai` under `/getKeys/`, with scope `key:read`. Its authorization
+`platform.parallel.ai` under `/getKeys/`, with scope `key:read`. The app calls those
+endpoints directly: the metadata document at Parallel's issuer root describes a
+different authorization server (`/getServiceKeys/`, account-management scopes) that
+refuses `key:read`, and `/getKeys/` publishes no document of its own. Its authorization
 code flow is not usable from a phone: registration accepts a custom-scheme redirect
 URI, but after login Parallel refuses it ("redirect must be https"). The device flow
 needs no redirect. The app requests a device code, opens Parallel's page for it in
@@ -298,7 +301,9 @@ The fixture also stands in for `auth.exa.ai` and `mcp.exa.ai`:
 
 - `GET /auth/.well-known/oauth-authorization-server` returns metadata whose
   endpoints are absolute `<public-base>/auth/...` URLs. The app does not inspect
-  `issuer` and accepts these non-https endpoints, so it needs no change.
+  `issuer`, and it takes an endpoint from the document only when it is https; the
+  fixture build also accepts these plain-http endpoints on the fixture server's own
+  origin.
 - `POST /auth/api/oauth/register` returns a `client_id` like `mcp_fx…`. Any id
   with that prefix is accepted again after a server restart (the app caches its
   client id).
@@ -357,7 +362,7 @@ and otherwise returns up to 20 dated results for the Discover profile that match
 the query.
 
 `/parallel-auth` stands in for `platform.parallel.ai`: metadata at
-`/.well-known/oauth-authorization-server`, registration at
+`/.well-known/oauth-authorization-server` (which the app does not read), registration at
 `POST /getKeys/register`, device codes at `POST /getKeys/device/code`, and token
 polling at `POST /getKeys/token`. Registration returns client ids of the form
 `fxpar-<slug>-<8 hex>`. The device code endpoint returns a `XXXX-XXXX` user code and
