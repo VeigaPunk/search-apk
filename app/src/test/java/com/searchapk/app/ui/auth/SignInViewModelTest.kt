@@ -185,6 +185,22 @@ class SignInViewModelTest {
     }
 
     @Test
+    fun `a key sign-in clears the message of an earlier failed account sign-in`() = runTest {
+        val vm = SignInViewModel(auth, SavedStateHandle())
+        auth.failure = SearchException(SearchException.Kind.NETWORK, "No internet connection.")
+        vm.signInWithAccount(activity, SignInMethod.GOOGLE)
+        assertEquals("No internet connection.", vm.error)
+
+        auth.failure = null
+        vm.openKeySheet()
+        vm.onKeyChange("exa-key")
+        vm.signInWithKey()
+
+        assertFalse(vm.keySheetOpen)
+        assertNull(vm.error)
+    }
+
+    @Test
     fun `a typed key stays with the view model until the sheet closes, never in saved state`() {
         val saved = SavedStateHandle()
         val vm = SignInViewModel(auth, saved)

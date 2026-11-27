@@ -262,6 +262,8 @@ internal class SignInViewModel(
         }
         busy = SignInMethod.API_KEY
         keyError = null
+        // A failed account sign-in's message no longer applies once a key is being used.
+        dismissError()
         viewModelScope.launch {
             try {
                 auth.signInWithApiKey(provider, key)
