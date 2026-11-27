@@ -155,9 +155,22 @@ class ApiExaBackendTest {
             assertEquals(AnswerEvent.TextDelta("partial"), awaitItem())
             val failure = awaitError() as SearchException
             assertEquals(SearchException.Kind.RATE_LIMITED, failure.kind)
-            assertEquals("Slow down", failure.message)
+            assertEquals("Exa couldn't finish this answer: Slow down.", failure.message)
         }
         assertEquals(1, server.requestCount)
+    }
+    @Test
+    fun inStreamErrorWithoutUpstreamMessageIsACompleteSentence() = runTest {
+        server.enqueue(
+            sseResponse(sseData("""{"tag":"ERROR","payload":{"error":{"code":400,"message":"  "},"requestId":"r"}}""")),
+        )
+
+        backend().ask(askRequest()).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            val failure = awaitError() as SearchException
+            assertEquals(SearchException.Kind.UNKNOWN, failure.kind)
+            assertEquals("Exa couldn't finish this answer.", failure.message)
+        }
     }
 
     @Test

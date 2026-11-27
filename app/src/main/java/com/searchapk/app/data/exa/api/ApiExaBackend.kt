@@ -320,12 +320,13 @@ class ApiExaBackend(
         val error = (chunk["payload"] as? JsonObject)?.get("error") as? JsonObject
         val code = (error?.get("code") as? JsonPrimitive)?.intOrNull
         val message = error?.string("message")?.trim()?.take(200)?.takeIf { it.isNotEmpty() }
+        val answerFailure = message?.let { "Exa couldn't finish this answer: ${it.trimEnd('.')}." }
         return when {
             code == 401 -> unauthorizedFailure()
-            code == 402 -> SearchException(SearchException.Kind.OUT_OF_CREDITS, message ?: OUT_OF_CREDITS_MESSAGE)
-            code == 429 -> SearchException(SearchException.Kind.RATE_LIMITED, message ?: RATE_LIMITED_MESSAGE)
-            code != null && code in 500..599 -> SearchException(SearchException.Kind.SERVER, message ?: SERVER_MESSAGE)
-            else -> SearchException(SearchException.Kind.UNKNOWN, message ?: UNKNOWN_MESSAGE)
+            code == 402 -> SearchException(SearchException.Kind.OUT_OF_CREDITS, answerFailure ?: OUT_OF_CREDITS_MESSAGE)
+            code == 429 -> SearchException(SearchException.Kind.RATE_LIMITED, answerFailure ?: RATE_LIMITED_MESSAGE)
+            code != null && code in 500..599 -> SearchException(SearchException.Kind.SERVER, answerFailure ?: SERVER_MESSAGE)
+            else -> SearchException(SearchException.Kind.UNKNOWN, answerFailure ?: "Exa couldn't finish this answer.")
         }
     }
 
