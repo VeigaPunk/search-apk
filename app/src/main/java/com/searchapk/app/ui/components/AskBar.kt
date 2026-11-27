@@ -273,7 +273,8 @@ private fun PickerChip(
     Row(
         modifier
             .minimumInteractiveComponentSize()
-            .height(34.dp)
+            // A minimum, not a fixed height: at large font scales the label's line is taller than 34dp.
+            .heightIn(min = 34.dp)
             .clip(CircleShape)
             .border(1.dp, colors.border, CircleShape)
             .clickable(role = Role.Button, onClick = onClick)
@@ -289,8 +290,10 @@ private fun PickerChip(
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.textMuted,
                 maxLines = 1,
-                // On a narrow screen at a large font scale the label shrinks before it is cut to "Sea…".
+                // On a narrow screen at a large font scale the label shrinks first; if even the
+                // smallest size does not fit, it ends in an ellipsis rather than a silent cut.
                 autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = MaterialTheme.typography.labelLarge.fontSize),
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
             Icon(
