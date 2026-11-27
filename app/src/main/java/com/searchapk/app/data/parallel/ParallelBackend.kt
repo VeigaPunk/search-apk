@@ -631,8 +631,10 @@ class ParallelBackend(
         return text.takeIf { it.isNotBlank() }
     }
 
+    /** A body without a `results` array (a captive portal's page, say) is an error, not an empty feed. */
     private fun parseSearchResults(body: String): List<DiscoverItem> {
-        val results = parseJsonObject(body)?.get("results") as? JsonArray ?: return emptyList()
+        val results = parseJsonObject(body)?.get("results") as? JsonArray
+            ?: throw SearchException(SearchException.Kind.SERVER, UNREADABLE_MESSAGE)
         return results.mapNotNull { element ->
             val result = element as? JsonObject ?: return@mapNotNull null
             val title = result.string("title")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
@@ -778,6 +780,7 @@ class ParallelBackend(
             "Your Parallel account is out of credits. Add credits at platform.parallel.ai and try again."
         const val RATE_LIMITED_MESSAGE = "Parallel is rate-limiting requests. Try again in a moment."
         const val SERVER_MESSAGE = "Parallel had a server error. Try again in a moment."
+        const val UNREADABLE_MESSAGE = "Parallel sent a reply the app couldn't read. Try again."
         const val UNKNOWN_MESSAGE = "Something went wrong talking to Parallel."
 
         val JSON_MEDIA_TYPE = "application/json".toMediaType()

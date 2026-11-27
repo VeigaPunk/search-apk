@@ -68,6 +68,21 @@ class ParallelBackendTest {
     }
 
     @Test
+    fun discoverBodyThatIsNotParallelJsonIsAnError() = runTest {
+        for (body in listOf("<html><body>Sign in to the Wi-Fi</body></html>", """{"search_id":"s"}""")) {
+            server.enqueue(MockResponse.Builder().setHeader("Content-Type", "text/html").body(body).build())
+            val error = runCatching { backend().discover(DiscoverTopic.TOP) }.exceptionOrNull() as SearchException
+            assertEquals(SearchException.Kind.SERVER, error.kind)
+        }
+    }
+
+    @Test
+    fun discoverWithAnEmptyResultsArrayIsAnEmptyFeed() = runTest {
+        server.enqueue(jsonResponse("""{"search_id":"s","results":[]}"""))
+        assertTrue(backend().discover(DiscoverTopic.TOP).isEmpty())
+    }
+
+    @Test
     fun fullStreamEmitsStatusesSourcesTextAndRelated() = runTest {
         val body = buildString {
             append(sseEvent("response.created", """{"type":"response.created","sequence_number":0}"""))

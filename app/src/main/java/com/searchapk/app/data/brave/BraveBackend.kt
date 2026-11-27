@@ -287,8 +287,10 @@ class BraveBackend(
         }.take(FALLBACK_RESULTS)
     }
 
+    /** A body without a `results` array (a captive portal's page, say) is an error, not an empty feed. */
     private fun parseNewsItems(body: String): List<DiscoverItem> {
-        val results = parseJsonObject(body)?.get("results") as? JsonArray ?: return emptyList()
+        val results = parseJsonObject(body)?.get("results") as? JsonArray
+            ?: throw SearchException(SearchException.Kind.SERVER, UNREADABLE_MESSAGE)
         return results.mapNotNull { element ->
             val result = element as? JsonObject ?: return@mapNotNull null
             val url = result.nonBlank("url") ?: return@mapNotNull null
@@ -645,6 +647,7 @@ class BraveBackend(
             "Your Brave Search API plan has used up its credits or usage limit. Add credits or raise the limit, then try again."
         const val RATE_LIMITED_MESSAGE = "Brave Search is rate-limiting requests. Try again in a moment."
         const val SERVER_MESSAGE = "Brave Search had a server error. Try again in a moment."
+        const val UNREADABLE_MESSAGE = "Brave Search sent a reply the app couldn't read. Try again."
         const val UNKNOWN_MESSAGE = "Something went wrong talking to Brave Search."
         const val FALLBACK_INTRO =
             "Your Brave Search API key's plan doesn't include Answers, so here are the top search results instead."

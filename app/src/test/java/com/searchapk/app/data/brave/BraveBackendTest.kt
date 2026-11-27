@@ -63,6 +63,21 @@ class BraveBackendTest {
     }
 
     @Test
+    fun discoverBodyThatIsNotBraveJsonIsAnError() = runTest {
+        for (body in listOf("<html><body>Sign in to the Wi-Fi</body></html>", """{"type":"news"}""")) {
+            server.enqueue(MockResponse.Builder().setHeader("Content-Type", "text/html").body(body).build())
+            val error = runCatching { backend().discover(DiscoverTopic.TOP) }.exceptionOrNull() as SearchException
+            assertEquals(SearchException.Kind.SERVER, error.kind)
+        }
+    }
+
+    @Test
+    fun discoverWithAnEmptyResultsArrayIsAnEmptyFeed() = runTest {
+        server.enqueue(jsonResponse("""{"type":"news","results":[]}"""))
+        assertTrue(backend().discover(DiscoverTopic.TOP).isEmpty())
+    }
+
+    @Test
     fun searchRequestCarriesTheBraveAnswerShape() = runTest {
         server.enqueue(sseResponse(sseData(textChunk("ok"))))
 

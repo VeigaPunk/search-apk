@@ -68,6 +68,30 @@ class McpExaBackendTest {
     @After
     fun tearDown() = server.close()
 
+    /** Answers every advanced search with a tool result whose text block is [text]. */
+    private fun advancedSearchAnswers(text: String) {
+        server.intercept = { rpc ->
+            if (rpc.toolName == ADVANCED_SEARCH) server.result(rpc, """{"content":[{"type":"text","text":${JsonPrimitive(text)}}]}""") else null
+        }
+    }
+
+    @Test
+    fun advancedSearchTextThatIsNotExaJsonIsAnError() = runTest {
+        for (text in listOf("<html><body>Sign in to the Wi-Fi</body></html>", """{"requestId":"r"}""")) {
+            advancedSearchAnswers(text)
+            val error = runCatching { backend().discover(DiscoverTopic.TOP) }.exceptionOrNull() as SearchException
+            assertEquals(SearchException.Kind.SERVER, error.kind)
+        }
+    }
+
+    @Test
+    fun advancedSearchWithNoResultsIsAnEmptyFeed() = runTest {
+        for (text in listOf("""{"requestId":"r","results":[]}""", "No search results found.\nPlease try a different query or adjust your filters.")) {
+            advancedSearchAnswers(text)
+            assertTrue(backend().discover(DiscoverTopic.TOP).isEmpty())
+        }
+    }
+
     @Test
     fun askSearchesFirstThenWaitsOnTheAgentRunAndEmitsItsAnswer() = runTest {
         scriptSearch()

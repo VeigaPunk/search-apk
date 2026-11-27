@@ -11,6 +11,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 /** Parses the result formats of Exa's MCP search tools. */
 internal object SearchResults {
     private const val NOT_AVAILABLE = "N/A"
+    private const val NO_RESULTS = "No search results found."
     private const val HEADER_LINES = 4
     private val WHITESPACE = Regex("""\s+""")
     private val MARKDOWN_LINK = Regex("""!?\[([^\]]*)]\([^)]*\)""")
@@ -56,10 +57,16 @@ internal object SearchResults {
         return if (source.title.isEmpty()) source.copy(title = source.domain) else source
     }
 
-    /** `web_search_advanced_exa` text: the Exa search response as JSON (`results[]` with url, title, image, highlights …). */
+    /**
+     * `web_search_advanced_exa` text: the Exa search response as JSON (`results[]` with url, title, image,
+     * highlights …), or the server's "No search results found." notice. Anything else is unreadable,
+     * not an empty feed.
+     */
     fun parseAdvanced(json: Json, text: String): List<DiscoverItem> {
-        val root = runCatching { json.parseToJsonElement(text) }.getOrNull().asObject ?: return emptyList()
-        return root["results"].asArray.orEmpty().mapNotNull { element ->
+        if (text.startsWith(NO_RESULTS)) return emptyList()
+        val root = runCatching { json.parseToJsonElement(text) }.getOrNull().asObject ?: throw McpErrors.unreadable()
+        val results = root["results"].asArray ?: throw McpErrors.unreadable()
+        return results.mapNotNull { element ->
             val result = element.asObject ?: return@mapNotNull null
             val url = result["url"].asString?.takeIf(::isWebUrl) ?: return@mapNotNull null
             DiscoverItem(

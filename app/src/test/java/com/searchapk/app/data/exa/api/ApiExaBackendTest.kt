@@ -63,6 +63,21 @@ class ApiExaBackendTest {
     }
 
     @Test
+    fun discoverBodyThatIsNotExaJsonIsAnError() = runTest {
+        for (body in listOf("<html><body>Sign in to the Wi-Fi</body></html>", """{"requestId":"r"}""")) {
+            server.enqueue(MockResponse.Builder().setHeader("Content-Type", "text/html").body(body).build())
+            val error = runCatching { backend().discover(DiscoverTopic.TOP) }.exceptionOrNull() as SearchException
+            assertEquals(SearchException.Kind.SERVER, error.kind)
+        }
+    }
+
+    @Test
+    fun discoverWithAnEmptyResultsArrayIsAnEmptyFeed() = runTest {
+        server.enqueue(jsonResponse("""{"requestId":"r","results":[]}"""))
+        assertTrue(backend().discover(DiscoverTopic.TOP).isEmpty())
+    }
+
+    @Test
     fun streamsCitationsTextAndIgnoresCostInOrder() = runTest {
         val body = buildString {
             append(": keep-alive\n\n")

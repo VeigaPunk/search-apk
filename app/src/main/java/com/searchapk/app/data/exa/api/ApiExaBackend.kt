@@ -355,8 +355,10 @@ class ApiExaBackend(
         }
     }
 
+    /** A body without a `results` array (a captive portal's page, say) is an error, not an empty feed. */
     private fun parseSearchResults(body: String): List<DiscoverItem> {
-        val results = parseJsonObject(body)?.get("results") as? JsonArray ?: return emptyList()
+        val results = parseJsonObject(body)?.get("results") as? JsonArray
+            ?: throw SearchException(SearchException.Kind.SERVER, UNREADABLE_MESSAGE)
         return results.mapNotNull { element ->
             val result = element as? JsonObject ?: return@mapNotNull null
             val title = result.string("title")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
@@ -485,6 +487,7 @@ class ApiExaBackend(
         const val OUT_OF_CREDITS_MESSAGE = "Your Exa account is out of credits. Add credits and try again."
         const val RATE_LIMITED_MESSAGE = "Exa is rate-limiting requests. Try again in a moment."
         const val SERVER_MESSAGE = "Exa had a server error. Try again in a moment."
+        const val UNREADABLE_MESSAGE = "Exa sent a reply the app couldn't read. Try again."
         const val RELATED_TIMEOUT_MS = 4_000L
         const val UNKNOWN_MESSAGE = "Something went wrong talking to Exa."
         val JSON_MEDIA_TYPE = "application/json".toMediaType()
