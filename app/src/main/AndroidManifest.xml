@@ -40,8 +40,8 @@
         </activity>
 
         <!--
-            Receives the OAuth redirect com.searchapk.app:/oauth2redirect (Exa; owned by slice
-            auth). A filter without a host ignores path attributes, so it matches the whole scheme;
+            Receives the OAuth redirect com.searchapk.app:/oauth2redirect (Exa account sign-in).
+            A filter without a host ignores path attributes, so it matches the whole scheme;
             RedirectParams.parse accepts exactly that redirect and drops anything else.
         -->
         <activity
