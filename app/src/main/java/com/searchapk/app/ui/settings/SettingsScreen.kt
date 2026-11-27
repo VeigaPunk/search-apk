@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -74,9 +75,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
@@ -482,29 +485,42 @@ private fun ThemeSelector(selected: ThemeMode, onSelect: (ThemeMode) -> Unit, mo
         Triple(ThemeMode.LIGHT, "Light", Icons.Outlined.LightMode),
         Triple(ThemeMode.DARK, "Dark", Icons.Outlined.DarkMode),
     )
-    SingleChoiceSegmentedButtonRow(modifier.fillMaxWidth()) {
-        options.forEachIndexed { index, (mode, label, icon) ->
-            SegmentedButton(
-                selected = mode == selected,
-                onClick = { onSelect(mode) },
-                shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                colors = SegmentedButtonDefaults.colors(
-                    activeContainerColor = colors.accentSoft,
-                    activeContentColor = colors.accent,
-                    activeBorderColor = colors.borderStrong,
-                    inactiveContainerColor = Color.Transparent,
-                    inactiveContentColor = colors.textMuted,
-                    inactiveBorderColor = colors.borderStrong,
-                ),
-            ) {
-                // Monospace labels are wide: shrink rather than wrap "System" inside its segment.
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = MaterialTheme.typography.labelLarge.fontSize),
-                )
+    val labelStyle = MaterialTheme.typography.labelLarge
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        // An icon only when it leaves room for the widest label at full size (segment minus padding,
+        // borders, the 18dp icon and its 8dp gap); otherwise the words keep the room and the padding narrows.
+        val widestLabel = remember(labelStyle, density) {
+            options.maxOf { (_, label, _) -> measurer.measure(label, labelStyle, maxLines = 1).size.width }
+        }
+        val segment = maxWidth / options.size
+        val withIcons = with(density) { widestLabel.toDp() } + 26.dp <= segment - 26.dp
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            options.forEachIndexed { index, (mode, label, icon) ->
+                SegmentedButton(
+                    selected = mode == selected,
+                    onClick = { onSelect(mode) },
+                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                    icon = { if (withIcons) Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    contentPadding = if (withIcons) SegmentedButtonDefaults.ContentPadding else PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                    colors = SegmentedButtonDefaults.colors(
+                        activeContainerColor = colors.accentSoft,
+                        activeContentColor = colors.accent,
+                        activeBorderColor = colors.borderStrong,
+                        inactiveContainerColor = Color.Transparent,
+                        inactiveContentColor = colors.textMuted,
+                        inactiveBorderColor = colors.borderStrong,
+                    ),
+                ) {
+                    // Monospace labels are wide: shrink rather than wrap "System" inside its segment.
+                    Text(
+                        label,
+                        style = labelStyle,
+                        maxLines = 1,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = labelStyle.fontSize),
+                    )
+                }
             }
         }
     }
