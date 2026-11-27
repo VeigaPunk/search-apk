@@ -98,6 +98,12 @@ android {
     }
 }
 
+// The live MCP tests run only with EXA_LIVE=1. As a task input, a result recorded without it
+// (up-to-date or from the build cache) is not replayed when it is set.
+tasks.withType<Test>().configureEach {
+    inputs.property("exaLive", providers.environmentVariable("EXA_LIVE").orElse(""))
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.core.splashscreen)
