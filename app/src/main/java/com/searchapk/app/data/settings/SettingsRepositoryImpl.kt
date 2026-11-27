@@ -16,18 +16,22 @@ import com.searchapk.app.core.ThemeMode
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * [AppSettings] in DataStore Preferences. The first value is read synchronously (bounded by
- * [INITIAL_READ_TIMEOUT_MS]) so the stored theme is in place before the first frame.
+ * [INITIAL_READ_TIMEOUT_MS]) so the stored theme is in place before the first frame; only that
+ * first value falls back to the defaults when the read fails.
  */
 class SettingsRepositoryImpl internal constructor(
     private val store: DataStore<Preferences>,
@@ -43,15 +47,35 @@ class SettingsRepositoryImpl internal constructor(
         appScope,
     )
 
-    private val values = store.data
-        .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
-        .map { it.toSettings() }
+    /**
+     * Stored settings as they change. A failed read emits nothing, so [settings] keeps its last
+     * value, and is retried after a delay that doubles from [READ_RETRY_FIRST_DELAY_MS] up to
+     * [READ_RETRY_MAX_DELAY_MS] (reset by the next successful read): later writes and reads still arrive.
+     */
+    private val values: Flow<AppSettings> = run {
+        var failures = 0
+        store.data
+            .onEach { failures = 0 }
+            .retryWhen { cause, _ ->
+                if (cause !is IOException) return@retryWhen false
+                delay(minOf(READ_RETRY_FIRST_DELAY_MS shl minOf(failures, 5), READ_RETRY_MAX_DELAY_MS))
+                failures++
+                true
+            }
+            .map { it.toSettings() }
+    }
 
     override val settings: StateFlow<AppSettings> = values.stateIn(
         scope = scope,
         started = SharingStarted.Eagerly,
         initialValue = runBlocking(Dispatchers.IO) {
-            withTimeoutOrNull(INITIAL_READ_TIMEOUT_MS) { values.first() }
+            withTimeoutOrNull(INITIAL_READ_TIMEOUT_MS) {
+                try {
+                    store.data.first().toSettings()
+                } catch (_: IOException) {
+                    null
+                }
+            }
         } ?: AppSettings(),
     )
 
@@ -75,6 +99,8 @@ class SettingsRepositoryImpl internal constructor(
     internal companion object {
         const val FILE_NAME = "settings"
         const val INITIAL_READ_TIMEOUT_MS = 300L
+        const val READ_RETRY_FIRST_DELAY_MS = 1_000L
+        const val READ_RETRY_MAX_DELAY_MS = 30_000L
         val THEME = stringPreferencesKey("theme")
         val DEFAULT_MODE = stringPreferencesKey("default_mode")
     }
