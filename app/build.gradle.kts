@@ -4,6 +4,9 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+// Port of tools/fixture-server that the fixture build talks to: -PfixturePort=8899.
+val fixturePort = providers.gradleProperty("fixturePort").orElse("8787").get().toInt()
+
 android {
     namespace = "com.searchapk.app"
     compileSdk = 36
@@ -27,6 +30,7 @@ android {
             signingConfig = signingConfigs.getByName("debug")
             // Same applicationId as debug on purpose: installing the fixture APK
             // replaces the debug install instead of adding a second app.
+            buildConfigField("String", "FIXTURE_BASE_URL", "\"http://10.0.2.2:$fixturePort\"")
         }
     }
 

@@ -8,18 +8,17 @@ import okhttp3.Response
 /**
  * Fixture build type: every request aimed at a provider host is sent to the local
  * fixture server instead. The Android emulator reaches the host machine at
- * 10.0.2.2. Method, headers, query and body are preserved; requests to any
- * other host pass through untouched.
+ * 10.0.2.2; the port is the Gradle property `fixturePort` (default 8787).
+ * Method, headers, query and body are preserved; requests to any other host
+ * pass through untouched.
  */
 object BuildHooks {
-    private const val FIXTURE_BASE_URL = "http://10.0.2.2:8787"
-
     fun configure(builder: OkHttpClient.Builder) {
         builder.addInterceptor(FixtureInterceptor)
     }
 
     private object FixtureInterceptor : Interceptor {
-        private val base = FIXTURE_BASE_URL.toHttpUrl()
+        private val base = BuildConfig.FIXTURE_BASE_URL.toHttpUrl()
 
         /** Provider host -> path prefix served by tools/fixture-server. */
         private val routePrefixes = mapOf(

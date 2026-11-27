@@ -206,7 +206,8 @@ What the variant changes:
   `auth.exa.ai` → `…/auth`, `api.parallel.ai` → `…/parallel-api`,
   `platform.parallel.ai` → `…/parallel-auth`, `api.search.brave.com` → `…/brave-api`.
   `10.0.2.2` is the emulator's alias for the host machine. Every other host passes
-  through untouched.
+  through untouched. The port is compiled in from the Gradle property `fixturePort`
+  (default 8787).
 - `app/src/fixture/AndroidManifest.xml` sets `android:usesCleartextTraffic="true"`
   (the fixture server is plain HTTP on the host loopback).
 
@@ -224,13 +225,20 @@ Start the fixture server on the host (Bun, no dependencies):
 
 ```sh
 bun tools/fixture-server/server.ts              # binds 0.0.0.0:8787; public base http://10.0.2.2:8787
-bun tools/fixture-server/server.ts --port 8899 --public-base http://10.0.2.2:8899
 bun tools/fixture-server/server.ts --access-ttl 65   # short-lived tokens, to watch a refresh
 ```
 
 `--port` defaults to 8787, `--public-base` to `http://10.0.2.2:8787` (the
 absolute host used in browser and OAuth URLs), and `--access-ttl` to 3600
 seconds for Exa's access tokens.
+
+To use another port, build the APK for it and start the server on it; the three
+values have to agree:
+
+```sh
+./gradlew :app:assembleFixture -PfixturePort=8899
+bun tools/fixture-server/server.ts --port 8899 --public-base http://10.0.2.2:8899
+```
 
 ### Exa API
 
