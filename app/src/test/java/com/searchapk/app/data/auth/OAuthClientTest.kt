@@ -310,6 +310,40 @@ class OAuthClientTest {
     }
 
     @Test
+    fun aVerificationPageThatIsNotHttpsIsRefusedOrDropped() = runTest {
+        val server = object : FakeServer() {
+            @Volatile var answer = ""
+
+            override fun route(request: mockwebserver3.RecordedRequest) = jsonResponse(200, answer)
+        }
+        server.use {
+            val strict = OAuthClient(testHttp, testJson) { it.isHttps }
+            val endpoint = "${server.issuer}/device"
+            fun answer(uri: String, complete: String) =
+                """{"device_code":"d","user_code":"U","verification_uri":"$uri","verification_uri_complete":"$complete","expires_in":900}"""
+            val hostile = listOf("javascript:alert(1)", "intent://x#Intent;scheme=market;end", "file:///sdcard/x", "http://example.com/device")
+
+            hostile.forEach { uri ->
+                server.answer = answer(uri, "https://x/device?user_code=U")
+                try {
+                    strict.requestDeviceCode(parallelConfig, endpoint, "c")
+                    fail("expected SearchException for $uri")
+                } catch (e: SearchException) {
+                    assertEquals(SearchException.Kind.SERVER, e.kind)
+                }
+
+                server.answer = answer("https://x/device", uri)
+                val device = strict.requestDeviceCode(parallelConfig, endpoint, "c")
+                assertEquals("https://x/device", device.verificationUri)
+                assertNull(uri, device.verificationUriComplete)
+            }
+
+            server.answer = answer("https://x/device", "https://x/device?user_code=U")
+            assertEquals("https://x/device?user_code=U", strict.requestDeviceCode(parallelConfig, endpoint, "c").verificationUriComplete)
+        }
+    }
+
+    @Test
     fun tokenErrorsAreClassified() = runTest {
         exa.token = { jsonResponse(400, """{"error":"invalid_grant","error_description":"Invalid refresh token"}""") }
         try {

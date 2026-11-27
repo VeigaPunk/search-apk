@@ -208,7 +208,8 @@ internal class OAuthClient(
 
     /**
      * Starts a device authorization (RFC 8628 §3.1) at [deviceAuthorizationEndpoint]. Parallel
-     * accepts only a form body here.
+     * accepts only a form body here. An untrusted `verification_uri` is an unexpected response; an
+     * untrusted `verification_uri_complete` is dropped, so the user is sent to `verification_uri`.
      */
     suspend fun requestDeviceCode(config: OAuthConfig, deviceAuthorizationEndpoint: String, clientId: String): DeviceAuthorization {
         val form = FormBody.Builder()
@@ -225,8 +226,10 @@ internal class OAuthClient(
         return DeviceAuthorization(
             deviceCode = body.string("device_code") ?: throw unexpectedResponse(config),
             userCode = body.string("user_code") ?: throw unexpectedResponse(config),
-            verificationUri = body.string("verification_uri") ?: throw unexpectedResponse(config),
-            verificationUriComplete = body.string("verification_uri_complete"),
+            // The app opens these pages in the browser: a scheme other than the trusted ones
+            // (javascript:, intent:, file:) could launch another app or fail on the device.
+            verificationUri = body.trustedUrl("verification_uri") ?: throw unexpectedResponse(config),
+            verificationUriComplete = body.trustedUrl("verification_uri_complete"),
             expiresIn = body.long("expires_in")?.takeIf { it > 0 } ?: throw unexpectedResponse(config),
             // RFC 8628 §3.2: five seconds when the server does not say.
             interval = body.long("interval")?.takeIf { it > 0 } ?: 5,
