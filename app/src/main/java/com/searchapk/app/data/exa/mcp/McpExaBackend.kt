@@ -81,7 +81,8 @@ class McpExaBackend internal constructor(
             send(AnswerEvent.Status(opening))
             val outcome = research(request, agent, opening)
 
-            if (outcome.sources.isNotEmpty()) send(AnswerEvent.Sources(withSearchDetails(outcome.sources, found)))
+            // Always, even empty: the answer's [n] markers refer to the run's sources, never to the early search list.
+            send(AnswerEvent.Sources(withSearchDetails(outcome.sources, found)))
             answerBlocks(outcome.answer).forEach { send(AnswerEvent.TextDelta(it)) }
             if (outcome.related.isNotEmpty()) send(AnswerEvent.Related(outcome.related))
         }

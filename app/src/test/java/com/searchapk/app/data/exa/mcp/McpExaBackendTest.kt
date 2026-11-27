@@ -126,6 +126,20 @@ class McpExaBackendTest {
     }
 
     @Test
+    fun aRunWithNoUsableSourcesReplacesTheSearchResults() = runTest {
+        scriptSearch()
+        val run = """{"status":"completed","id":"agent_run_1","output":{"structured":{"answer":"X [1]","sources":[{"url":"javascript:alert(1)"}]}}}"""
+        server.onTool(AGENT_RUN, { server.result(it, """{"content":[{"type":"text","text":"done"}],"structuredContent":$run}""") })
+
+        val events = backend().ask(question).toList()
+
+        assertEquals(4, (events.first { it is AnswerEvent.Sources } as AnswerEvent.Sources).sources.size)
+        // The answer's [1] must not point at an unrelated search result.
+        assertEquals(AnswerEvent.Sources(emptyList()), events.last { it is AnswerEvent.Sources })
+        assertEquals("X [1]", events.filterIsInstance<AnswerEvent.TextDelta>().joinToString("") { it.text })
+    }
+
+    @Test
     fun handshakeOpensOneSessionAndReusesItsHeaders() = runTest {
         scriptSearch()
         scriptAgentCompletesAfterOnePoll()
