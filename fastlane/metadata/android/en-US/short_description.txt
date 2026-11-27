@@ -1,0 +1,1 @@
+Unofficial client for Exa, Parallel and Brave Search answers, with cited sources

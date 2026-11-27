@@ -1,0 +1,17 @@
+An independent, unofficial Android client for three search and answer services: <a href="https://exa.ai">Exa</a>, <a href="https://parallel.ai">Parallel</a> and <a href="https://brave.com/search/api/">Brave Search</a>. Ask a question and get a written answer built from live web results, with numbered citations and the list of sources.
+
+<b>Features</b>
+<ul>
+<li>Answers with numbered citations, a source list, follow-up turns in one thread and related questions where the provider supplies them</li>
+<li>Fast, Search, Pro and Research modes, and a source focus</li>
+<li>Answers in the language of your question</li>
+<li>Discover: a news feed by topic</li>
+<li>Library: your past threads, searchable and stored only on the device</li>
+<li>Export a thread as Markdown, PDF or plain text</li>
+<li>Light and dark themes</li>
+</ul>
+
+<b>Account</b>
+The app needs your own account or API key for one provider at a time: an Exa account or Exa API key, a Parallel account or Parallel API key, or a Brave Search API key. Account sign-in opens the provider's own page in your browser; a pasted key is checked with the provider and stored encrypted on the device. Requests go directly from your device to the provider; the app has no server of its own, no analytics and no ads.
+
+This app is not affiliated with, endorsed by or sponsored by Exa, Parallel or Brave. Each service is used under that provider's own terms and pricing; usage may cost credits or count against your plan.
