@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertArrayEquals
@@ -232,5 +233,24 @@ class ThreadRepositoryImplTest {
         val reopened = repository()
         advanceUntilIdle()
         assertTrue(reopened.threads.value.isEmpty())
+    }
+
+    @Test
+    fun `a failed save is retried without waiting for another change`() = runTest {
+        val repo = repository()
+        advanceUntilIdle()
+        repo.upsert(thread("a", 100, turn("a1", TurnStatus.STREAMING)))
+        advanceUntilIdle()
+
+        folder.root.setWritable(false) // e.g. storage full or briefly unavailable
+        repo.upsert(thread("a", 200, turn("a1", TurnStatus.COMPLETE)))
+        runCurrent() // the save fails
+        folder.root.setWritable(true) // storage is fine again; nothing else changes
+        testScheduler.advanceTimeBy(60_000)
+        advanceUntilIdle()
+
+        val reopened = repository() // the process dies and restarts
+        advanceUntilIdle()
+        assertEquals(TurnStatus.COMPLETE, reopened.threads.value.single().turns.single().status)
     }
 }

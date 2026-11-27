@@ -39,8 +39,9 @@ import kotlinx.serialization.json.Json
  *
  * Writes are coalesced: [upsert] updates memory at once and signals a writer that saves the latest
  * snapshot, then waits [writeIntervalMs] before saving again, so a streaming answer costs a few
- * writes per second at most and the last change is always written. Each save goes to a temp file
- * that is fsynced and renamed over the real one, so a crash never leaves a half-written file.
+ * writes per second at most and the last change is always written. A failed save is retried with a
+ * delay that doubles up to [WRITE_RETRY_MAX_DELAY_MS]. Each save goes to a temp file that is fsynced
+ * and renamed over the real one, so a crash never leaves a half-written file.
  */
 class ThreadRepositoryImpl internal constructor(
     private val file: File,
@@ -80,10 +81,11 @@ class ThreadRepositoryImpl internal constructor(
                 Log.w(TAG, "Could not load threads; retaining the original store", e)
             }
             loaded.complete(Unit)
+            var failures = 0
             while (true) {
                 dirty.receive()
-                write()
-                delay(writeIntervalMs)
+                failures = if (write()) 0 else failures + 1
+                delay(if (failures == 0) writeIntervalMs else minOf(writeIntervalMs shl minOf(failures, 6), WRITE_RETRY_MAX_DELAY_MS))
             }
         }
     }
@@ -205,14 +207,18 @@ class ThreadRepositoryImpl internal constructor(
         }
     }
 
-    private suspend fun write() = withContext(io) {
+    /** False when the save failed; the write is then signalled again so it is retried. */
+    private suspend fun write(): Boolean = withContext(io) {
         fileLock.withLock {
-            if (needsReload) return@withLock
+            if (needsReload) return@withLock true
             try {
                 writeSnapshot(state.value)
+                true
             } catch (e: IOException) {
-                // Memory stays authoritative; the next change retries the write.
+                // Memory stays authoritative; without a retry a finished answer could reload as stopped.
                 Log.w(TAG, "Could not save threads", e)
+                dirty.trySend(Unit)
+                false
             }
         }
     }
@@ -237,6 +243,7 @@ class ThreadRepositoryImpl internal constructor(
         const val FILE_NAME = "threads.json"
         private const val TAG = "ThreadRepository"
         private const val WRITE_INTERVAL_MS = 400L
+        private const val WRITE_RETRY_MAX_DELAY_MS = 30_000L
 
         private fun sorted(threads: List<SearchThread>) = threads.sortedByDescending { it.updatedAt }
 
