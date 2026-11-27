@@ -48,8 +48,8 @@ import kotlinx.coroutines.launch
 
 /**
  * The answer page for one thread. Edge-to-edge: handles status-bar, navigation-bar and IME
- * insets itself. [onOpenThread] is part of the frozen signature for flows that start another
- * thread; this page continues its own thread, so it does not call it.
+ * insets itself. [onOpenThread] opens another thread; the navigation host passes it to every
+ * screen, but this page continues its own thread, so it does not call it.
  */
 @Composable
 fun ThreadScreen(container: AppContainer, threadId: String, onBack: () -> Unit, onOpenThread: (String) -> Unit) {
