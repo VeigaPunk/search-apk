@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.dropUnlessResumed
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
@@ -145,12 +146,14 @@ private fun SignedInNavHost(container: AppContainer) {
         composable(Routes.TABS) {
             TabShell(container, onOpenThread = openThread, onOpenSettings = openSettings)
         }
+        // Back is ignored once the entry stops being resumed (its pop has started), so a quick
+        // second tap cannot pop the tab shell as well and leave an empty stack.
         composable(Routes.THREAD, arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
             val id = requireNotNull(entry.arguments?.getString("id"))
-            ThreadScreen(container, threadId = id, onBack = { nav.popBackStack() }, onOpenThread = openThread)
+            ThreadScreen(container, threadId = id, onBack = dropUnlessResumed { nav.popBackStack() }, onOpenThread = openThread)
         }
         composable(Routes.SETTINGS) {
-            SettingsScreen(container, onBack = { nav.popBackStack() })
+            SettingsScreen(container, onBack = dropUnlessResumed { nav.popBackStack() })
         }
     }
 }
