@@ -108,6 +108,8 @@ import kotlinx.coroutines.withContext
 internal class ThreadCallbacks(
     val onBack: () -> Unit,
     val onAsk: (query: String, mode: SearchMode, focus: Focus) -> Boolean,
+    val onDraftChange: (String) -> Unit,
+    val onSubmitDraft: (mode: SearchMode, focus: Focus) -> Unit,
     val onStop: () -> Unit,
     val onRetry: (turnId: String) -> Unit,
     val onOpenLink: (url: String) -> Unit,
@@ -164,6 +166,7 @@ private fun pageRows(thread: SearchThread): List<PageRow> = buildList {
 @Composable
 internal fun ThreadPage(
     thread: SearchThread,
+    draft: String,
     callbacks: ThreadCallbacks,
     snackbarHostState: SnackbarHostState,
     modifier: Modifier = Modifier,
@@ -176,7 +179,6 @@ internal fun ThreadPage(
     val lastTurn = thread.turns.lastOrNull()
     val busy = thread.turns.any { it.status == TurnStatus.STREAMING }
 
-    var draft by rememberSaveable { mutableStateOf("") }
     val lastMode = lastTurn?.mode ?: SearchMode.SEARCH
     val lastFocus = lastTurn?.focus ?: Focus.WEB
     var mode by rememberSaveable(lastMode) { mutableStateOf(lastMode) }
@@ -321,10 +323,8 @@ internal fun ThreadPage(
         bottomBar = {
             ThreadAskBar(
                 value = draft,
-                onValueChange = { draft = it },
-                onSubmit = {
-                    if (callbacks.onAsk(draft, mode, focus)) draft = ""
-                },
+                onValueChange = callbacks.onDraftChange,
+                onSubmit = { callbacks.onSubmitDraft(mode, focus) },
                 mode = mode,
                 onModeChange = { mode = it },
                 focus = focus,

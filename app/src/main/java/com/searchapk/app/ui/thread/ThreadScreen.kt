@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.searchapk.app.AppContainer
 import com.searchapk.app.core.SearchThread
@@ -52,7 +53,9 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun ThreadScreen(container: AppContainer, threadId: String, onBack: () -> Unit, onOpenThread: (String) -> Unit) {
-    val viewModel = viewModel { ThreadViewModel(threadId, container.threads, container.engine, container.appScope) }
+    val viewModel = viewModel {
+        ThreadViewModel(threadId, container.threads, container.engine, container.appScope, createSavedStateHandle())
+    }
     val load by viewModel.thread.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
@@ -71,6 +74,8 @@ fun ThreadScreen(container: AppContainer, threadId: String, onBack: () -> Unit, 
         ThreadCallbacks(
             onBack = onBack,
             onAsk = viewModel::ask,
+            onDraftChange = viewModel::onDraftChange,
+            onSubmitDraft = viewModel::submitDraft,
             onStop = viewModel::stop,
             onRetry = viewModel::retry,
             onOpenLink = { url ->
@@ -100,14 +105,14 @@ fun ThreadScreen(container: AppContainer, threadId: String, onBack: () -> Unit, 
         ThreadLoad.Missing -> {
             val retained = lastShown.thread
             if (deleting && retained != null) {
-                ThreadPage(retained, callbacks, snackbar)
+                ThreadPage(retained, viewModel.draft, callbacks, snackbar)
             } else {
                 ThreadNotFound(onBack)
             }
         }
         is ThreadLoad.Loaded -> {
             lastShown.thread = state.thread
-            ThreadPage(state.thread, callbacks, snackbar)
+            ThreadPage(state.thread, viewModel.draft, callbacks, snackbar)
         }
     }
 }

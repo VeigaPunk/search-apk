@@ -84,7 +84,7 @@ private fun previewThread(vararg turns: Turn) = SearchThread(
 )
 
 private val NoCallbacks = ThreadCallbacks(
-    onBack = {}, onAsk = { _, _, _ -> true }, onStop = {}, onRetry = {}, onOpenLink = {},
+    onBack = {}, onAsk = { _, _, _ -> true }, onDraftChange = {}, onSubmitDraft = { _, _ -> }, onStop = {}, onRetry = {}, onOpenLink = {},
     onCopy = {}, onShare = {}, onShareThread = {}, onDelete = {},
 )
 
@@ -92,7 +92,7 @@ private val NoCallbacks = ThreadCallbacks(
 private fun PreviewPage(theme: ThemeMode, thread: SearchThread) {
     AppTheme(theme) {
         Surface {
-            ThreadPage(thread, NoCallbacks, remember { SnackbarHostState() })
+            ThreadPage(thread, "", NoCallbacks, remember { SnackbarHostState() })
         }
     }
 }
