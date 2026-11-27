@@ -317,8 +317,8 @@ The fixture also stands in for `auth.exa.ai` and `mcp.exa.ai`:
   requires `Authorization: Bearer <a current fixture access token>`; anything
   else is a 401 with `WWW-Authenticate`. It implements `initialize`,
   `notifications/initialized`, `tools/list` and `tools/call` for
-  `web_search_exa`, `web_fetch_exa`, `web_search_advanced_exa` (only when
-  requested with `?tools=…`) and `agent_run`.
+  `web_search_exa`, `web_fetch_exa`, `web_search_advanced_exa` (listed by
+  `tools/list` only when requested with `?tools=…`) and `agent_run`.
 
 `web_search_exa` returns 8 sources in the live text format. The advanced tool
 with `category: "news"` returns 20 dated items for Discover. `agent_run` returns
@@ -338,8 +338,8 @@ depending on `effort`, then the completed package with a structured Markdown
 `/parallel-api` stands in for `api.parallel.ai`: `POST /v1/responses` (streamed or
 as one JSON response), `POST /v1/search`, and the credit-free key check
 `GET /v1/monitors/stats`, which returns zeroed monitor counts. Valid keys are
-`fixture-key` and any key issued by the token endpoint: `par_fx_` followed by 24
-base64url characters and a 12-hex checksum that recomputes, so issued keys keep
+`fixture-key` and any key issued by the token endpoint:
+`par_fx_<24 base64url characters>_<12-hex checksum>`, where the checksum recomputes, so issued keys keep
 working after a server restart. A missing or unknown key gets Parallel's 401
 (`code: 16`) before routing. Answer scenarios are selected by text in the
 question:
@@ -350,7 +350,7 @@ question:
 | `fixture:429` | HTTP 429 rate-limit error |
 | `fixture:402` | HTTP 402 insufficient-credits error |
 | `fixture:slow` | 300 ms between stream events |
-| `fixture:short` | a one-sentence answer with a shorter source list |
+| `fixture:short` | a two-sentence answer with a shorter source list |
 
 `POST /v1/search` honours `fixture:429` and `fixture:402` in the search objective
 and otherwise returns up to 20 dated results for the Discover profile that matches
@@ -379,7 +379,7 @@ digest. Both keys work on the search endpoints.
 
 The fixture serves `POST /res/v1/chat/completions` (streamed or blocking),
 `GET /res/v1/web/search` (1–20 results, default 20) and `GET /res/v1/news/search`
-(1–50 results, default 20, with publisher, favicon, image and a date within the
+(`count` 1–50 accepted, at most 20 returned, default 20, with publisher, favicon, image and a date within the
 last three days; every sixth result omits its image so the UI fallback is
 exercised). Answer scenarios are selected by text in the question:
 
@@ -389,7 +389,7 @@ exercised). Answer scenarios are selected by text in the question:
 | `fixture:429` | HTTP 429 `RATE_LIMITED` |
 | `fixture:402` | HTTP 402 `QUOTA_LIMITED` |
 | `fixture:slow` | 300 ms between deltas |
-| `fixture:short` | a one-sentence answer |
+| `fixture:short` | a short answer: a heading and two sentences |
 
 Research questions first stream `<queries>`, `<analyzing>`, `<thinking>` and
 `<progress>` stages, then the answer, then a `<blindspots>` tag. Web and news
@@ -482,6 +482,7 @@ app/src/main/java/com/searchapk/app/
                                                 Favicon, ErrorNotice, Skeleton
   ui/nav/                                       AppNavHost (auth gating, tabs, routes), LocalAppContainer
   data/RoutingBackend.kt                        picks the backend from the stored credential's provider
+  data/AnswerLanguage.kt, data/PublishedInstant.kt   answer-language rule, publication-date parsing
   data/exa/api/                                 Exa API key: ApiExaBackend (api.exa.ai)
   data/exa/mcp/                                 Exa account: McpExaBackend (mcp.exa.ai)
   data/parallel/                                Parallel: ParallelBackend, ParallelCitations
@@ -491,6 +492,10 @@ app/src/main/java/com/searchapk/app/
   data/threads/, ui/thread/                     thread storage, answer engine, thread screen
   ui/home/, ui/discover/, ui/library/           Home, Discover, Library tabs
 app/src/test/java/com/searchapk/app/               unit tests, same sub-paths as main
+app/src/{debug,release,fixture}/                  per-build-type BuildHooks; the fixture manifest
+tools/fixture-server/                             the Bun fixture server
+fastlane/metadata/android/                        store listing and per-version changelogs
+docs/screenshots/                                 screenshots from fixture runs
 ```
 
 `SearchBackend` is the single data-layer interface; every backend failure is a
@@ -510,7 +515,8 @@ a large query-as-title type scale. Screens read extra tokens from `AppTheme.colo
 instead of hard-coding colours.
 
 Typeface: [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), using the
-Nerd Fonts patched Mono face in four static weights (400/500/600/700). The bundled
+no-ligature build (JetBrains Mono NL) as patched by Nerd Fonts (Mono, 3.5.1; no icon
+glyphs are kept) in four static weights (400/500/600/700). The bundled
 TTFs retain Latin, Greek, Cyrillic, punctuation, arrows, maths, box-drawing and
 currency glyphs. Licence: SIL Open Font License 1.1, shipped in
 `app/src/main/assets/licenses/JetBrainsMono-OFL.txt`.
