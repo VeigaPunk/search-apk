@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -29,7 +30,8 @@ import kotlinx.coroutines.withContext
 
 /**
  * Library: saved threads grouped by recency, a title/question filter, and delete with undo.
- * A delete hides the thread immediately but only touches the repository when Undo expires.
+ * A delete hides the thread immediately but only touches the repository when Undo expires. The
+ * undo window lives here, not in the screen, so a rotation neither ends it nor drops its Undo.
  */
 class LibraryViewModel(
     private val threads: ThreadRepository,
@@ -54,6 +56,12 @@ class LibraryViewModel(
     /** Deleted ids hidden right away; the repository copy stays until the undo window closes. */
     private val hidden = MutableStateFlow<Set<String>>(emptySet())
     private val deleteJobs = mutableMapOf<String, Job>()
+
+    /** The deleted thread whose Undo is still offered; the screen shows its message while set. */
+    var pendingDelete by mutableStateOf<String?>(null)
+        private set
+    private var undoTimer: Job? = null
+
     /** Per-thread row content keyed by `updatedAt`; only touched from the sequential flow below. */
     private val rowCache = HashMap<String, Pair<Long, RowContent>>()
 
@@ -84,22 +92,43 @@ class LibraryViewModel(
     /** Recomputes relative times and day groups; the screen calls this on entry and every minute. */
     fun refreshTime() = tick.update { it + 1 }
 
-    /** Stops an active answer and hides its thread; the repository delete waits for the undo window. */
+    /**
+     * Stops an active answer and hides its thread; the repository delete waits for the undo
+     * window. Only the latest delete can be undone, so a pending one is committed first.
+     */
     fun delete(id: String): Boolean {
         val thread = threads.threads.value.firstOrNull { it.id == id } ?: return false
         if (thread.turns.lastOrNull()?.status == TurnStatus.STREAMING) engine.stop(id)
+        commitPendingDelete()
         hidden.update { it + id }
+        pendingDelete = id
+        undoTimer = viewModelScope.launch {
+            delay(UNDO_WINDOW_MS)
+            commitPendingDelete()
+        }
         return true
     }
 
     /** Undo only has to un-hide: the original was never removed from the repository. */
     fun undoDelete(id: String) {
-        deleteJobs.remove(id)?.cancel()
+        if (pendingDelete != id) return
+        undoTimer?.cancel()
+        undoTimer = null
+        pendingDelete = null
         hidden.update { it - id }
     }
 
-    /** The undo window for [id] closed; run the real delete independently of [viewModelScope]. */
-    fun forgetDeleted(id: String) {
+    /** Ends the undo window now: it timed out, its message was dismissed, or the user left the Library. */
+    fun commitPendingDelete() {
+        val id = pendingDelete ?: return
+        pendingDelete = null
+        undoTimer?.cancel()
+        undoTimer = null
+        commit(id)
+    }
+
+    /** Runs the real delete independently of [viewModelScope]. */
+    private fun commit(id: String) {
         if (id !in hidden.value || deleteJobs.containsKey(id)) return
         deleteJobs[id] = deleteScope.launch {
             withContext(NonCancellable) { threads.delete(id) }
@@ -107,11 +136,13 @@ class LibraryViewModel(
     }
 
     override fun onCleared() {
-        hidden.value.toList().forEach(::forgetDeleted)
+        hidden.value.toList().forEach(::commit)
         super.onCleared()
     }
 
-    private companion object {
-        const val QUERY_KEY = "query"
+    internal companion object {
+        /** Matches the Undo message's [androidx.compose.material3.SnackbarDuration.Long]. */
+        const val UNDO_WINDOW_MS = 10_000L
+        private const val QUERY_KEY = "query"
     }
 }

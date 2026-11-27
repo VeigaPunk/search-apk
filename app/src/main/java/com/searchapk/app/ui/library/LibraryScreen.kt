@@ -1,5 +1,6 @@
 package com.searchapk.app.ui.library
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -53,6 +54,7 @@ import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -101,7 +103,7 @@ fun LibraryScreen(container: AppContainer, onOpenThread: (String) -> Unit, onOpe
     val state by viewModel.state.collectAsStateWithLifecycle()
     val auth by container.auth.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
+    val activity = LocalActivity.current
 
     // Keeps "5m ago" and the day groups current while the tab is shown.
     LaunchedEffect(viewModel) {
@@ -111,24 +113,24 @@ fun LibraryScreen(container: AppContainer, onOpenThread: (String) -> Unit, onOpe
         }
     }
 
-    val onDelete: (String) -> Boolean = { id ->
-        viewModel.delete(id).also { deleted ->
-            if (deleted) {
-                scope.launch {
-                    var undo = false
-                    try {
-                        undo = snackbar.showSnackbar(
-                            message = "Thread deleted",
-                            actionLabel = "Undo",
-                            duration = SnackbarDuration.Long,
-                        ) == SnackbarResult.ActionPerformed
-                    } finally {
-                        if (undo) viewModel.undoDelete(id) else viewModel.forgetDeleted(id)
-                    }
-                }
-            }
-        }
+    // The view model owns the undo window; this only shows its message. Shown again after a
+    // rotation, and dismissed as soon as the window closes or a newer delete replaces it.
+    val pendingDelete = viewModel.pendingDelete
+    LaunchedEffect(pendingDelete) {
+        val id = pendingDelete ?: return@LaunchedEffect
+        val result = snackbar.showSnackbar(
+            message = "Thread deleted",
+            actionLabel = "Undo",
+            duration = SnackbarDuration.Long,
+        )
+        if (result == SnackbarResult.ActionPerformed) viewModel.undoDelete(id) else viewModel.commitPendingDelete()
     }
+    // Leaving the Library (another tab, a thread) ends the undo window; a rotation does not.
+    DisposableEffect(viewModel) {
+        onDispose { if (activity?.isChangingConfigurations != true) viewModel.commitPendingDelete() }
+    }
+
+    val onDelete: (String) -> Boolean = viewModel::delete
 
     LibraryContent(
         state = state,

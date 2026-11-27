@@ -15,11 +15,13 @@ import com.searchapk.app.ui.home.MainDispatcherRule
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -165,12 +167,60 @@ class LibraryViewModelTest {
         val repo = FakeThreads(listOf(thread("a", "Tides", at(2025, 11, 21, 8))))
         val vm = viewModel(repo)
         vm.delete("a")
-        vm.forgetDeleted("a")
+        vm.commitPendingDelete()
         testScheduler.advanceUntilIdle()
         vm.undoDelete("a")
         assertTrue(repo.threads.value.isEmpty())
         assertTrue(vm.state.value.empty)
         assertFalse(vm.delete("a"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun undoWithinTheWindowRestoresTheThread() = runTest {
+        val repo = FakeThreads(listOf(thread("a", "Tides", at(2025, 11, 21, 8))))
+        val vm = viewModel(repo)
+        vm.delete("a")
+        assertEquals("a", vm.pendingDelete)
+
+        testScheduler.advanceTimeBy(LibraryViewModel.UNDO_WINDOW_MS - 1)
+        vm.undoDelete("a")
+        testScheduler.advanceUntilIdle()
+
+        assertNull(vm.pendingDelete)
+        assertEquals(listOf("a"), repo.threads.value.map { it.id })
+        assertEquals(listOf("a"), vm.state.value.sections.flatMap { s -> s.rows.map { it.id } })
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun theUndoWindowTimingOutCommitsTheDelete() = runTest {
+        val repo = FakeThreads(listOf(thread("a", "Tides", at(2025, 11, 21, 8))))
+        val vm = viewModel(repo)
+        vm.delete("a")
+
+        testScheduler.advanceTimeBy(LibraryViewModel.UNDO_WINDOW_MS + 1)
+        testScheduler.runCurrent()
+
+        assertNull(vm.pendingDelete)
+        assertTrue(repo.threads.value.isEmpty())
+        vm.undoDelete("a")
+        assertTrue(vm.state.value.empty)
+    }
+
+    @Test
+    fun aSecondDeleteCommitsTheFirstAndOnlyItCanBeUndone() = runTest {
+        val repo = FakeThreads(listOf(thread("a", "Tides", at(2025, 11, 21, 8)), thread("b", "Rome", at(2025, 11, 21, 7))))
+        val vm = viewModel(repo)
+        vm.delete("a")
+        vm.delete("b")
+        testScheduler.runCurrent()
+
+        assertEquals("b", vm.pendingDelete)
+        assertEquals(listOf("b"), repo.threads.value.map { it.id })
+        vm.undoDelete("a")
+        vm.undoDelete("b")
+        assertEquals(listOf("b"), vm.state.value.sections.flatMap { s -> s.rows.map { it.id } })
     }
 
     @Test
