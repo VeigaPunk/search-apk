@@ -50,6 +50,9 @@ android {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release")
+            // AGP would embed the checkout's HEAD commit in META-INF/version-control-info.textproto.
+            // The release is built before its own commit exists, so that hash would never match the tag.
+            vcsInfo { include = false }
         }
         create("fixture") {
             // The release build plus the fixture interceptor (src/fixture), so a fixture run
