@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -36,7 +38,7 @@ internal fun ThreadExportSheet(onSelect: (ThreadExportFormat) -> Unit, onDismiss
         contentColor = colors.textPrimary,
         scrimColor = colors.background.copy(alpha = if (colors.isDark) 0.7f else 0.5f),
     ) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 12.dp)) {
             Text(
                 "Export thread",
                 style = MaterialTheme.typography.titleMedium,

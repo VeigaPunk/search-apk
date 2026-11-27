@@ -8,6 +8,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -362,7 +364,8 @@ private fun <T> OptionSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.background.copy(alpha = if (colors.isDark) 0.7f else 0.5f),
     ) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
+        // Scrolls so every option stays reachable in landscape and at large font sizes.
+        Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 12.dp)) {
             Text(
                 title,
                 style = MaterialTheme.typography.titleMedium,
