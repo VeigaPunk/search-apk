@@ -90,11 +90,12 @@ internal class OAuthClient(
 
     /**
      * The server's metadata document; fields it omits or names an untrusted URL in (or an unusable
-     * document) fall back to the provider's known paths.
+     * document) fall back to the provider's known paths. Without [OAuthConfig.discovery], the known
+     * paths are used and no document is fetched.
      */
     suspend fun metadata(config: OAuthConfig): ServerMetadata {
         val base = config.issuer.trimEnd('/')
-        val doc = try {
+        val doc = if (!config.discovery) null else try {
             val result = http.send(Request.Builder().url("$base/.well-known/oauth-authorization-server").get().build())
             if (result.code in 200..299) json.parseToJsonElement(result.body).jsonObject else null
         } catch (e: IOException) {

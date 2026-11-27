@@ -27,12 +27,15 @@ internal sealed interface OAuthFlow {
 }
 
 /**
- * How the app uses one provider's OAuth authorization server. Endpoints always come from
- * `<issuer>/.well-known/oauth-authorization-server` first; the paths here are the fallback.
+ * How the app uses one provider's OAuth authorization server. With [discovery], endpoints come from
+ * `<issuer>/.well-known/oauth-authorization-server` first and the paths here are the fallback;
+ * without it, the paths here are the endpoints.
  */
 internal data class OAuthConfig(
     val provider: Provider,
     val issuer: String,
+    /** Whether the issuer's metadata document describes the server these paths belong to. */
+    val discovery: Boolean,
     val scope: String,
     /** RFC 8707 resource indicator for authorization, token and refresh requests; null when the server takes none. */
     val resource: String?,
@@ -53,6 +56,7 @@ internal data class OAuthConfig(
         val EXA = OAuthConfig(
             provider = Provider.EXA,
             issuer = "https://auth.exa.ai",
+            discovery = true,
             scope = "mcp:tools",
             resource = "https://mcp.exa.ai/mcp",
             flow = OAuthFlow.AuthorizationCode(
@@ -71,10 +75,15 @@ internal data class OAuthConfig(
          * native app signs in with the device grant. Registration still demands a non-empty
          * `redirect_uris` (it grants every client the code flow too), so the app names the
          * RFC 8252 loopback address, which no remote site can receive.
+         *
+         * Discovery is off: the metadata document at the issuer root describes a different
+         * authorization server (`/getServiceKeys/`, account-management scopes), which refuses the
+         * `key:read` scope. The `/getKeys/` server that issues API keys publishes no document of its own.
          */
         val PARALLEL = OAuthConfig(
             provider = Provider.PARALLEL,
             issuer = "https://platform.parallel.ai",
+            discovery = false,
             scope = "key:read",
             resource = null,
             flow = OAuthFlow.DeviceCode(

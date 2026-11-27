@@ -183,14 +183,15 @@ internal class FakeParallel : FakeServer() {
         if (path.startsWith("/v1/")) return api(request)
         return when (path) {
             "/.well-known/oauth-authorization-server" -> jsonResponse(
+                // Like Parallel's: the document at the root describes another server, which the app must not use.
                 200,
                 """
-                {"issuer":"$issuer","authorization_endpoint":"$issuer/getKeys/authorize",
-                 "token_endpoint":"$issuer/getKeys/token","registration_endpoint":"$issuer/getKeys/register",
-                 "device_authorization_endpoint":"$issuer/getKeys/device/code",
+                {"issuer":"$issuer","authorization_endpoint":"$issuer/getServiceKeys/authorize",
+                 "token_endpoint":"$issuer/getServiceKeys/token","registration_endpoint":"$issuer/getServiceKeys/register",
+                 "device_authorization_endpoint":"$issuer/getServiceKeys/device/code",
                  "token_endpoint_auth_methods_supported":["none","private_key_jwt"],"response_types_supported":["code"],
                  "grant_types_supported":["authorization_code","urn:ietf:params:oauth:grant-type:device_code"],
-                 "scopes_supported":["key:read"],"code_challenge_methods_supported":["S256"],
+                 "scopes_supported":["keys:read","*"],"code_challenge_methods_supported":["S256"],
                  "client_id_metadata_document_supported":true}
                 """.trimIndent(),
             )

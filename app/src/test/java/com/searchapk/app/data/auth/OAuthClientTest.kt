@@ -76,20 +76,21 @@ class OAuthClientTest {
     }
 
     @Test
-    fun parallelMetadataNamesTheDeviceEndpointAndFallsBackToItsOwnPaths() = runTest {
+    fun parallelIgnoresTheMetadataDocumentAndUsesItsOwnPaths() = runTest {
+        // FakeParallel's document names /getServiceKeys/ endpoints, like Parallel's.
         val metadata = client.metadata(parallelConfig)
         assertEquals("${parallel.issuer}/getKeys/device/code", metadata.deviceAuthorizationEndpoint)
-        assertEquals("${parallel.issuer}/getKeys/authorize", metadata.authorizationEndpoint)
+        assertNull(metadata.authorizationEndpoint)
         assertEquals("${parallel.issuer}/getKeys/token", metadata.tokenEndpoint)
         assertEquals("${parallel.issuer}/getKeys/register", metadata.registrationEndpoint)
         assertNull(metadata.revocationEndpoint)
+        assertTrue(parallel.requests.isEmpty())
 
-        val fallback = client.metadata(parallelConfig.copy(issuer = "${parallel.issuer}/elsewhere"))
-        assertEquals("${parallel.issuer}/elsewhere/getKeys/device/code", fallback.deviceAuthorizationEndpoint)
-        assertNull(fallback.authorizationEndpoint)
-        assertEquals("${parallel.issuer}/elsewhere/getKeys/token", fallback.tokenEndpoint)
-        assertEquals("${parallel.issuer}/elsewhere/getKeys/register", fallback.registrationEndpoint)
-        assertNull(fallback.revocationEndpoint)
+        // A provider with discovery on takes the same document's endpoints.
+        val discovered = client.metadata(exaConfig.copy(issuer = parallel.issuer))
+        assertEquals("${parallel.issuer}/getServiceKeys/token", discovered.tokenEndpoint)
+        assertEquals("${parallel.issuer}/getServiceKeys/register", discovered.registrationEndpoint)
+        assertEquals(listOf("/.well-known/oauth-authorization-server"), parallel.requests.map { it.url.encodedPath })
     }
 
     /** Serves [metadata] as the authorization server metadata document. */

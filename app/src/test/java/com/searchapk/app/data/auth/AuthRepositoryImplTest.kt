@@ -376,10 +376,9 @@ class AuthRepositoryImplTest {
             ),
             stored,
         )
-        // Discovery, registration, a form-encoded device code request, then polls at the 2 s interval.
+        // No discovery: registration, a form-encoded device code request, then polls at the 2 s interval.
         assertEquals(
             listOf(
-                "/.well-known/oauth-authorization-server",
                 "/getKeys/register",
                 "/getKeys/device/code",
                 "/getKeys/token",
