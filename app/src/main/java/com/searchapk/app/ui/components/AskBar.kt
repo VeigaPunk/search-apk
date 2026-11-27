@@ -72,8 +72,10 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
@@ -130,6 +132,9 @@ fun AskBar(
     val interaction = remember { MutableInteractionSource() }
     val fieldFocused by interaction.collectIsFocusedAsState()
     var picker by rememberSaveable { mutableStateOf(Picker.NONE) }
+    // Text set from outside (a restored draft, a failed ask coming back) gets the cursor at its end.
+    var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
 
     if (autoFocus) {
         LaunchedEffect(Unit) {
@@ -162,8 +167,11 @@ fun AskBar(
                 .padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 8.dp),
         ) {
             BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
+            value = field,
+            onValueChange = {
+                field = it
+                if (it.text != value) onValueChange(it.text)
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(end = 8.dp)
