@@ -1,11 +1,13 @@
 package com.searchapk.app.ui.nav
 
+import android.os.Build
 import androidx.compose.animation.AnimatedContentTransitionScope.SlideDirection
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -97,13 +100,21 @@ fun AppNavHost(container: AppContainer) {
     val auth by container.auth.state.collectAsStateWithLifecycle()
 
     AppTheme(settings.theme) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            // Keyed on the state kind so a session refresh inside SignedIn keeps the nav stack.
-            Crossfade(targetState = auth.gate(), animationSpec = tween(220), label = "auth-gate") { gate ->
-                when (gate) {
-                    Gate.LOADING -> Splash()
-                    Gate.SIGNED_OUT -> SignInScreen(container)
-                    Gate.SIGNED_IN -> SignedInNavHost(container)
+        Box {
+            // Before Android 9 the first focusable area gets focus as soon as the window does, and a
+            // focused text field opens the keyboard. This target takes that focus; it is hidden from
+            // accessibility services, and newer Android does not need it.
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                Spacer(Modifier.size(1.dp).clearAndSetSemantics {}.focusable())
+            }
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                // Keyed on the state kind so a session refresh inside SignedIn keeps the nav stack.
+                Crossfade(targetState = auth.gate(), animationSpec = tween(220), label = "auth-gate") { gate ->
+                    when (gate) {
+                        Gate.LOADING -> Splash()
+                        Gate.SIGNED_OUT -> SignInScreen(container)
+                        Gate.SIGNED_IN -> SignedInNavHost(container)
+                    }
                 }
             }
         }
