@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
@@ -31,6 +32,8 @@ import com.searchapk.app.ui.theme.AppTheme
  *
  * The letter is always drawn underneath; the image covers it once loaded, so loading and
  * failed states both show the letter. A null [url] falls back to `https://<domain>/favicon.ico`.
+ * Decorative: every caller shows the domain or title beside it, so the letter is kept out of
+ * accessibility.
  */
 @Composable
 fun Favicon(url: String?, domain: String, modifier: Modifier = Modifier, size: Dp = 16.dp) {
@@ -47,7 +50,8 @@ fun Favicon(url: String?, domain: String, modifier: Modifier = Modifier, size: D
             .size(size)
             .clip(CircleShape)
             .background(colors.surfaceSunken)
-            .border(Dp.Hairline, colors.border, CircleShape),
+            .border(Dp.Hairline, colors.border, CircleShape)
+            .clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
     ) {
         Text(

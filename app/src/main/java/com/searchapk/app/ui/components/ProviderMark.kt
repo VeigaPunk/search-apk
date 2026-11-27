@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
@@ -28,7 +29,8 @@ import com.searchapk.app.ui.theme.AppTheme
 /**
  * A provider's monogram: the first letter of its label on a rounded square. Generic on purpose
  * (no provider logo artwork), so a new [Provider] needs nothing here. The square keeps it apart
- * from the round person avatars. Decorative: callers name the provider in text.
+ * from the round person avatars. Decorative: callers name the provider in text (or, like the
+ * account button, in their own description), so the letter is kept out of accessibility.
  */
 @Composable
 fun ProviderMark(
@@ -43,7 +45,8 @@ fun ProviderMark(
         modifier
             .size(size)
             .clip(RoundedCornerShape(size * 0.3f))
-            .background(container),
+            .background(container)
+            .clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
     ) {
         Text(
