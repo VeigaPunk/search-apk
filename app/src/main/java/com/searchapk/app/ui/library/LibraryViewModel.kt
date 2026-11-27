@@ -3,6 +3,7 @@ package com.searchapk.app.ui.library
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.searchapk.app.core.SearchThread
@@ -39,13 +40,15 @@ class LibraryViewModel(
     computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
     /** Unlike viewModelScope, this must survive the screen until committed deletes are written. */
     private val deleteScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    /** Keeps the search text across process death. */
+    private val savedState: SavedStateHandle,
 ) : ViewModel() {
 
     /** The search field's text. Compose state so the text field never lags behind the keyboard. */
-    var query by mutableStateOf("")
+    var query by mutableStateOf(savedState.get<String>(QUERY_KEY).orEmpty())
         private set
 
-    private val queryFlow = MutableStateFlow("")
+    private val queryFlow = MutableStateFlow(query)
     private val tick = MutableStateFlow(0)
 
     /** Deleted ids hidden right away; the repository copy stays until the undo window closes. */
@@ -75,6 +78,7 @@ class LibraryViewModel(
     fun onQueryChange(value: String) {
         query = value
         queryFlow.value = value
+        savedState[QUERY_KEY] = value
     }
 
     /** Recomputes relative times and day groups; the screen calls this on entry and every minute. */
@@ -105,5 +109,9 @@ class LibraryViewModel(
     override fun onCleared() {
         hidden.value.toList().forEach(::forgetDeleted)
         super.onCleared()
+    }
+
+    private companion object {
+        const val QUERY_KEY = "query"
     }
 }

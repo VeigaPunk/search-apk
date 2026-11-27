@@ -1,5 +1,6 @@
 package com.searchapk.app.ui.library
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import com.searchapk.app.core.Focus
@@ -51,7 +52,7 @@ class LibraryViewModelTest {
         updatedAt = updatedAt,
     )
 
-    private fun TestScope.viewModel(threads: FakeThreads, engine: FakeEngine = FakeEngine()) =
+    private fun TestScope.viewModel(threads: FakeThreads, engine: FakeEngine = FakeEngine(), saved: SavedStateHandle = SavedStateHandle()) =
         LibraryViewModel(
             threads,
             engine,
@@ -59,6 +60,7 @@ class LibraryViewModelTest {
             zone = zone,
             computeDispatcher = main.dispatcher,
             deleteScope = CoroutineScope(Job() + main.dispatcher),
+            savedState = saved,
         )
 
     @Test
@@ -125,6 +127,17 @@ class LibraryViewModelTest {
 
         vm.onQueryChange("")
         assertEquals(2, vm.state.value.sections.sumOf { it.rows.size })
+    }
+
+    @Test
+    fun searchIsRestoredFromSavedState() = runTest {
+        val repo = FakeThreads(listOf(thread("a", "Tides", at(2025, 11, 21, 8)), thread("b", "Rust traits", at(2025, 11, 21, 7))))
+        val saved = SavedStateHandle()
+        viewModel(repo, saved = saved).onQueryChange("rust")
+
+        val restored = viewModel(repo, saved = saved)
+        assertEquals("rust", restored.query)
+        assertEquals(listOf("b"), restored.state.value.sections.flatMap { s -> s.rows.map { it.id } })
     }
 
     @Test

@@ -59,6 +59,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -80,6 +81,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.searchapk.app.AppContainer
 import com.searchapk.app.core.AuthState
@@ -93,7 +95,9 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun LibraryScreen(container: AppContainer, onOpenThread: (String) -> Unit, onOpenSettings: () -> Unit) {
-    val viewModel = viewModel { LibraryViewModel(container.threads, container.engine) }
+    val viewModel = viewModel {
+        LibraryViewModel(container.threads, container.engine, savedState = createSavedStateHandle())
+    }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val auth by container.auth.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -283,7 +287,7 @@ private fun SwipeableThreadRow(row: LibraryRow, onOpen: (String) -> Unit, onDele
 private fun ThreadRow(row: LibraryRow, onOpen: () -> Unit, onDelete: () -> Unit) {
     val colors = AppTheme.colors
     val haptics = LocalHapticFeedback.current
-    var menuOpen by remember { mutableStateOf(false) }
+    var menuOpen by rememberSaveable(row.id) { mutableStateOf(false) }
     Box(
         Modifier
             .fillMaxWidth()
