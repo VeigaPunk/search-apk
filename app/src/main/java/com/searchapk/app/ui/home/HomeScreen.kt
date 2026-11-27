@@ -41,6 +41,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
@@ -104,8 +106,8 @@ private fun HomeContent(
         // Height of the tab's content area before the keyboard takes its share.
         val suggestionCount = if (maxHeight < 560.dp) 3 else 4
         Column(Modifier.fillMaxSize().imePadding()) {
-            // Header and hero share what the ask bar leaves, so a landscape keyboard squeezes
-            // them out instead of pushing the ask bar's controls under the keyboard.
+            // Header, hero and suggestions share what the ask bar leaves, so a short window (landscape,
+            // a large font, the keyboard) squeezes them out instead of the ask bar's controls.
             Column(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                 Row(
                     Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp),
@@ -116,18 +118,18 @@ private fun HomeContent(
                 }
 
                 HomeHero(Modifier.weight(1f).fillMaxWidth())
-            }
 
-            AnimatedVisibility(
-                visible = query.isEmpty() && !imeVisible,
-                enter = fadeIn(tween(200)) + expandVertically(tween(220)),
-                exit = fadeOut(tween(120)) + shrinkVertically(tween(180)),
-            ) {
-                SuggestionList(
-                    suggestions = suggestions.take(suggestionCount),
-                    enabled = !state.submitting,
-                    onSuggestion = onSuggestion,
-                )
+                AnimatedVisibility(
+                    visible = query.isEmpty() && !imeVisible,
+                    enter = fadeIn(tween(200)) + expandVertically(tween(220)),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(180)),
+                ) {
+                    SuggestionList(
+                        suggestions = suggestions.take(suggestionCount),
+                        enabled = !state.submitting,
+                        onSuggestion = onSuggestion,
+                    )
+                }
             }
 
             state.error?.let { message ->
@@ -192,33 +194,57 @@ private fun HomeHero(modifier: Modifier) {
     }
 }
 
+/**
+ * "Try asking" and as many whole suggestions as fit the height it is given; rows that do not fit
+ * are left out rather than cut, and the heading goes too when not even one row fits.
+ */
 @Composable
 private fun SuggestionList(suggestions: List<Suggestion>, enabled: Boolean, onSuggestion: (String) -> Unit) {
     val colors = AppTheme.colors
-    Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
-        Text(
-            "Try asking",
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.textSubtle,
-            modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 4.dp),
-        )
-        suggestions.forEach { suggestion ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = enabled, role = Role.Button, onClickLabel = "Ask") { onSuggestion(suggestion.text) }
-                    .padding(horizontal = 24.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(suggestion.icon, contentDescription = null, tint = colors.textSubtle, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(14.dp))
-                Text(
-                    suggestion.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textMuted,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+    Layout(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+        content = {
+            Text(
+                "Try asking",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.textSubtle,
+                modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 4.dp),
+            )
+            suggestions.forEach { suggestion ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = enabled, role = Role.Button, onClickLabel = "Ask") { onSuggestion(suggestion.text) }
+                        .padding(horizontal = 24.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(suggestion.icon, contentDescription = null, tint = colors.textSubtle, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        suggestion.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textMuted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
+        val placeables = measurables.map { it.measure(loose) }
+        var shown = 0
+        var height = placeables.first().height
+        while (shown + 1 < placeables.size && height + placeables[shown + 1].height <= constraints.maxHeight) {
+            shown++
+            height += placeables[shown].height
+        }
+        val visible = if (shown == 0) emptyList() else placeables.take(shown + 1)
+        layout(constraints.maxWidth, visible.sumOf { it.height }) {
+            var y = 0
+            visible.forEach {
+                it.placeRelative(0, y)
+                y += it.height
             }
         }
     }
