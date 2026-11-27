@@ -17,17 +17,26 @@ internal object SearchResults {
     private val TITLE_SUFFIX = Regex("""\s+([|\-–—])\s+([^|\-–—]{1,40})$""")
 
     /**
-     * `web_search_exa` text: optional `Note:` lines, then records separated by `---`, each
-     * `Title:`, `URL:`, `Published:`, `Author:` (`N/A` when unknown) followed by
-     * `Highlights:` lines or a `Text:` block.
+     * `web_search_exa` text: optional `Note:` lines, then records separated by a `---` line between
+     * blank lines, each `Title:`, `URL:`, `Published:`, `Author:` (`N/A` when unknown) followed by
+     * `Highlights:` lines or a `Text:` block. Only the start of a record can hold its header: a
+     * `Title:` / `URL:` pair inside page text stays page text, so a page cannot add a source.
      */
     fun parseWebSearch(text: String): List<Source> {
         val lines = text.lines()
-        val starts = lines.indices.filter { i ->
-            lines[i].startsWith("Title: ") && lines.getOrNull(i + 1)?.startsWith("URL: ") == true
+        val records = mutableListOf<List<String>>()
+        var start = 0
+        for (i in lines.indices) {
+            if (lines[i] == "---" && lines.getOrNull(i - 1)?.isEmpty() == true && lines.getOrNull(i + 1)?.isEmpty() == true) {
+                records += lines.subList(start, i)
+                start = i + 1
+            }
         }
-        return starts.mapIndexedNotNull { n, start -> record(lines.subList(start, starts.getOrNull(n + 1) ?: lines.size)) }
-            .distinctBy { normalizeUrl(it.url) }
+        records += lines.subList(start, lines.size)
+        return records.mapNotNull { segment ->
+            val head = segment.dropWhile { it.isBlank() || it.startsWith("Note: ") }
+            if (head.getOrNull(0)?.startsWith("Title: ") == true && head.getOrNull(1)?.startsWith("URL: ") == true) record(head) else null
+        }.distinctBy { normalizeUrl(it.url) }
     }
 
     private fun record(lines: List<String>): Source? {
