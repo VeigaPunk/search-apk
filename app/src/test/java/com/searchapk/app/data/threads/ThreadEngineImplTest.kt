@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -384,5 +385,33 @@ class ThreadEngineImplTest {
 
         assertNull(repo.get(id))
         assertTrue(repo.resurrections.toString(), repo.resurrections.isEmpty())
+    }
+
+    @Test
+    fun `racing asks on one thread leave no turn that stop cannot end`() = runTest {
+        val inner = MemoryRepository()
+        // A real store's upsert can suspend (contended lock, IO); one tick is enough to open the window.
+        val repo = object : ThreadRepository by inner {
+            override suspend fun upsert(thread: SearchThread) {
+                delay(1)
+                inner.upsert(thread)
+            }
+        }
+        val backend = ScriptedBackend()
+            .then { emit(AnswerEvent.TextDelta("seed")) }
+            .then { emit(AnswerEvent.TextDelta("first")); awaitCancellation() }
+            .then { emit(AnswerEvent.TextDelta("second")); awaitCancellation() }
+        val engine = engine(repo, backend)
+        val id = engine.ask(null, "Seed", SearchMode.SEARCH, Focus.WEB)
+        advanceUntilIdle()
+
+        launch { engine.ask(id, "First follow-up", SearchMode.SEARCH, Focus.WEB) }
+        launch { engine.ask(id, "Second follow-up", SearchMode.SEARCH, Focus.WEB) }
+        advanceUntilIdle()
+        engine.stop(id)
+        advanceUntilIdle()
+
+        val statuses = inner.get(id)!!.turns.map { it.query to it.status }
+        assertTrue(statuses.toString(), statuses.none { it.second == TurnStatus.STREAMING })
     }
 }

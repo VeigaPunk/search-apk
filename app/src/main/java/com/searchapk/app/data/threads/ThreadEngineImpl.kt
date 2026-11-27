@@ -157,7 +157,9 @@ class ThreadEngineImpl internal constructor(
             // The answer is finished: a stop() arriving now must not leave the turn STREAMING.
             withContext(NonCancellable) { persist(threadId, final) }
         }
-        jobs[threadId] = job
+        // One running turn per thread: two asks (or an ask and a retry) racing past their cancelAndJoin both
+        // get here, and the turn that loses the race must not keep streaming where stop() cannot reach it.
+        jobs.put(threadId, job)?.cancel()
         job.invokeOnCompletion { jobs.remove(threadId, job) }
     }
 
