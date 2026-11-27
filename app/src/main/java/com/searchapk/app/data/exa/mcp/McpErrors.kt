@@ -12,6 +12,7 @@ internal object McpErrors {
     const val RATE_LIMITED = "Exa's rate limit was reached. Wait a moment, then try again."
     const val SERVER = "Exa is having trouble right now. Try again in a moment."
     const val NETWORK = "Couldn't reach Exa. Check your connection and try again."
+    const val AGENT_TIMEOUT = "Exa Agent ran out of time on this question. Try again, or pick a faster mode."
 
     /** Key the server sets in `_meta` on a result that reports its free-tier rate limit. */
     private const val RATE_LIMITED_META = "ai.exa/rateLimited"
@@ -61,7 +62,7 @@ internal object McpErrors {
                 Kind.RATE_LIMITED,
                 "Too many Exa Agent runs are active on your account. Wait for one to finish, then try again.",
             )
-            "TIMEOUT" -> SearchException(Kind.SERVER, "Exa Agent ran out of time on this question. Try again, or pick a faster mode.")
+            "TIMEOUT" -> SearchException(Kind.SERVER, AGENT_TIMEOUT)
             else -> SearchException(
                 Kind.SERVER,
                 message?.let { "Exa Agent couldn't finish this answer: ${it.trimEnd('.')}." } ?: "Exa Agent couldn't finish this answer.",

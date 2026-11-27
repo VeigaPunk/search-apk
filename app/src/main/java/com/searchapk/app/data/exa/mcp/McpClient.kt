@@ -1,11 +1,16 @@
 package com.searchapk.app.data.exa.mcp
 
+import android.util.Log
 import com.searchapk.app.core.SearchException
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -14,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -67,7 +73,8 @@ internal class ToolResult(
  *
  * One session per access token: a different token (new sign-in or refresh) opens a new
  * session, an expired session is reopened once, and an HTTP 401 retries once with a
- * force-refreshed token.
+ * force-refreshed token. A request abandoned by its caller is reported to the server with
+ * `notifications/cancelled`.
  */
 internal class McpClient(
     http: OkHttpClient,
@@ -83,6 +90,9 @@ internal class McpClient(
     private val ids = AtomicLong()
     private val sessionLock = Mutex()
     private var session: McpSession? = null
+
+    /** Runs `notifications/cancelled` after its caller is gone, so the notice never holds up the stop. */
+    private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private class McpSession(val token: String?, val id: String?, val protocolVersion: String) {
         @Volatile var tools: Map<String, McpTool>? = null
@@ -197,8 +207,43 @@ internal class McpClient(
         onProgress: ((String) -> Unit)?,
     ): JsonObject {
         val id = ids.incrementAndGet()
-        val reply = post(client, session.token, session.id, session.protocolVersion, rpc(id, method, params), id, onProgress)
+        val awaitingReply = AtomicBoolean(false)
+        val reply = try {
+            post(client, session.token, session.id, session.protocolVersion, rpc(id, method, params), id, onProgress, awaitingReply)
+        } catch (e: CancellationException) {
+            // Only a request that went out and is still unanswered: not one cancelled before it was
+            // sent, nor one whose reply was read just as the caller stopped.
+            if (awaitingReply.get()) notifyCancelled(session, id)
+            throw e
+        }
         return resultOf(reply.message)
+    }
+
+    /**
+     * Tells the server that request [id] is abandoned. On Streamable HTTP a closed connection is not
+     * a cancellation; `notifications/cancelled` is (MCP 2025-11-25, basic/utilities/cancellation).
+     * Best effort: sent after the caller has stopped, bounded by [CANCEL_NOTICE_TIMEOUT_MS], and a
+     * failure is only logged.
+     */
+    private fun notifyCancelled(session: McpSession, id: Long) {
+        val notice = buildJsonObject {
+            put("jsonrpc", "2.0")
+            put("method", "notifications/cancelled")
+            putJsonObject("params") {
+                put("requestId", id)
+                put("reason", CANCEL_REASON)
+            }
+        }
+        background.launch {
+            try {
+                withTimeout(CANCEL_NOTICE_TIMEOUT_MS) {
+                    post(requestClient, session.token, session.id, session.protocolVersion, notice, null, null)
+                }
+            } catch (e: Exception) {
+                // Only the type: the notice carried the access token.
+                Log.w(TAG, "notifications/cancelled for request $id not delivered (${e.javaClass.name})")
+            }
+        }
     }
 
     private fun rpc(id: Long, method: String, params: JsonObject?) = buildJsonObject {
@@ -222,6 +267,7 @@ internal class McpClient(
         body: JsonObject,
         expectId: Long?,
         onProgress: ((String) -> Unit)?,
+        awaitingReply: AtomicBoolean? = null,
     ): Reply {
         val request = Request.Builder()
             .url(endpoint)
@@ -234,15 +280,19 @@ internal class McpClient(
             }
             .build()
         return try {
-            client.newCall(request).executeCancellable { response -> read(response, sessionId, expectId, onProgress) }
+            client.newCall(request).executeCancellable(awaitingReply) { response -> read(response, sessionId, expectId, onProgress) }
         } catch (e: IOException) {
             currentCoroutineContext().ensureActive()
             throw McpErrors.network(e)
         }
     }
 
-    /** Runs the blocking call on IO; cancelling the caller cancels the call, which unblocks any read. */
-    private suspend fun <T> Call.executeCancellable(read: (Response) -> T): T = coroutineScope {
+    /**
+     * Runs the blocking call on IO; cancelling the caller cancels the call, which unblocks any read.
+     * [awaitingReply] is set once the call executes and cleared when its response has been read or
+     * the call failed on its own, so it stays set only for a call that our cancellation cut short.
+     */
+    private suspend fun <T> Call.executeCancellable(awaitingReply: AtomicBoolean?, read: (Response) -> T): T = coroutineScope {
         val call = this@executeCancellable
         val canceller = launch(start = CoroutineStart.UNDISPATCHED) {
             try {
@@ -252,7 +302,15 @@ internal class McpClient(
             }
         }
         try {
-            withContext(Dispatchers.IO) { call.execute().use(read) }
+            withContext(Dispatchers.IO) {
+                awaitingReply?.set(true)
+                try {
+                    call.execute().use(read).also { awaitingReply?.set(false) }
+                } catch (e: Throwable) {
+                    if (!call.isCanceled()) awaitingReply?.set(false)
+                    throw e
+                }
+            }
         } finally {
             canceller.cancel()
         }
@@ -334,10 +392,13 @@ internal class McpClient(
     )
 
     private companion object {
+        const val TAG = "McpClient"
         const val PROTOCOL_VERSION = "2025-11-25"
         const val CLIENT_NAME = "searchapk"
         val CLIENT_VERSION: String = com.searchapk.app.BuildConfig.VERSION_NAME
         const val MAX_ERROR_BODY = 16_384L
+        const val CANCEL_NOTICE_TIMEOUT_MS = 10_000L
+        const val CANCEL_REASON = "The user stopped the answer or it ran out of time."
         val JSON_MEDIA_TYPE = "application/json".toMediaType()
     }
 }

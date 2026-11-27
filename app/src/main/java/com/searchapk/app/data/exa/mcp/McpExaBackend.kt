@@ -14,6 +14,7 @@ import java.time.Clock
 import java.time.LocalDate
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -43,6 +45,8 @@ class McpExaBackend internal constructor(
     tokens: AccessTokens,
     private val statusInterval: Duration = 5.seconds,
     private val pollInterval: Duration = 1.seconds,
+    /** How long one answer may wait on its Agent run before it fails instead of polling for ever. */
+    private val researchLimit: Duration = 30.minutes,
     private val clock: Clock = Clock.systemUTC(),
 ) : SearchBackend {
 
@@ -83,7 +87,14 @@ class McpExaBackend internal constructor(
         }
     }.flowOn(Dispatchers.IO)
 
-    /** Starts the Agent run and waits on it, keeping the status line moving until it completes. */
+    /**
+     * Starts the Agent run and waits on it, keeping the status line moving until it completes.
+     *
+     * Stopping the answer, or reaching [researchLimit], cancels the `agent_run` call in flight, and
+     * [McpClient] reports it with `notifications/cancelled`. The MCP server offers no way to cancel
+     * the run itself: exa-mcp-server's agent_run treats an interrupted call as "not an explicit
+     * cancellation request", so the run may go on (and bill) on Exa's side.
+     */
     private suspend fun ProducerScope<AnswerEvent>.research(
         request: AskRequest,
         agent: McpTool,
@@ -98,18 +109,21 @@ class McpExaBackend internal constructor(
             }
         }
         try {
-            var outcome = AgentOutcome.parse(
-                json,
-                answers.callTool(AGENT_RUN, Requests.agentRun(request, agent), longRunning = true, onProgress = onProgress),
-            )
-            while (outcome is AgentOutcome.Running) {
-                delay(pollInterval)
-                outcome = AgentOutcome.parse(
+            // A run the server keeps reporting as running must not hold the turn (and the network) open for ever.
+            return withTimeoutOrNull(researchLimit) {
+                var outcome = AgentOutcome.parse(
                     json,
-                    answers.callTool(AGENT_RUN, Requests.agentResume(outcome.runId), longRunning = true, onProgress = onProgress),
+                    answers.callTool(AGENT_RUN, Requests.agentRun(request, agent), longRunning = true, onProgress = onProgress),
                 )
-            }
-            return outcome as AgentOutcome.Completed
+                while (outcome is AgentOutcome.Running) {
+                    delay(pollInterval)
+                    outcome = AgentOutcome.parse(
+                        json,
+                        answers.callTool(AGENT_RUN, Requests.agentResume(outcome.runId), longRunning = true, onProgress = onProgress),
+                    )
+                }
+                outcome as AgentOutcome.Completed
+            } ?: throw SearchException(SearchException.Kind.SERVER, McpErrors.AGENT_TIMEOUT)
         } finally {
             ticker.cancel()
         }

@@ -36,7 +36,8 @@ internal class Rpc(val method: String, val id: Long?, val params: JsonObject?, v
 }
 
 /**
- * Exa MCP server stand-in: answers `initialize`, `notifications/initialized` and `tools/list`
+ * Exa MCP server stand-in: answers `initialize`, the `notifications/initialized` and
+ * `notifications/cancelled` notifications and `tools/list`
  * like the real server and scripts `tools/call` per tool. Replies are SSE (`event: message`)
  * like mcp.exa.ai, or plain JSON when [jsonReplies] is set.
  */
@@ -90,7 +91,7 @@ internal class FakeMcpServer : Closeable {
             sessionCounter++
             result(rpc, result).newBuilder().setHeader("Mcp-Session-Id", "session-$sessionCounter").build()
         }
-        "notifications/initialized" -> MockResponse.Builder().code(202).build()
+        "notifications/initialized", "notifications/cancelled" -> MockResponse.Builder().code(202).build()
         "tools/list" -> result(rpc, if ("tools=" in rpc.path) explicitToolsList else toolsList)
         "tools/call" -> {
             val queue = toolReplies[rpc.toolName]

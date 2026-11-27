@@ -899,6 +899,19 @@ export function createMcpRoutes(auth: FixtureAuth): RouteGroup {
             return toolResult(req, url, id, name, args, progressToken, incomingSession);
         }
 
+        if (rpcMethod === "notifications/cancelled") {
+            // Logged only, like exa-mcp-server: a cancelled agent_run call stops waiting, the run goes on.
+            const requestId = typeof params.requestId === "string" || typeof params.requestId === "number"
+                ? String(params.requestId)
+                : "(missing)";
+            const reason = typeof params.reason === "string" ? params.reason : "";
+            logRequest("POST", url.pathname, `mcp:cancelled:request=${requestId}:reason=${JSON.stringify(reason)}`);
+            return new Response(null, {
+                status: 202,
+                headers: incomingSession ? { "Mcp-Session-Id": incomingSession } : {},
+            });
+        }
+
         if (rpcMethod.startsWith("notifications/")) {
             logRequest("POST", url.pathname, `mcp:notification:${rpcMethod}`);
             return new Response(null, {
