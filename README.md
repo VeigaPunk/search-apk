@@ -324,7 +324,9 @@ The fixture also stands in for `auth.exa.ai` and `mcp.exa.ai`:
   else is a 401 with `WWW-Authenticate`. It implements `initialize`,
   `notifications/initialized`, `tools/list` and `tools/call` for
   `web_search_exa`, `web_fetch_exa`, `web_search_advanced_exa` (listed by
-  `tools/list` only when requested with `?tools=…`) and `agent_run`.
+  `tools/list` only when requested with `?tools=…`) and `agent_run`. A
+  `notifications/cancelled` is answered with 202 and logged as
+  `mcp:cancelled:request=<id>`.
 
 `web_search_exa` returns 8 sources in the live text format. The advanced tool
 with `category: "news"` returns 20 dated items for Discover. `agent_run` returns
@@ -474,7 +476,10 @@ even if the answer then fails or is stopped.
 
 Answer streams have no idle timeout. If a provider stops sending without closing the
 connection, the turn stays "streaming" until you press Stop; nothing fails it
-automatically.
+automatically. The one bound is on the Exa account route: waiting on an Agent run
+fails after 30 minutes. Stopping an answer on that route sends MCP
+`notifications/cancelled`; whether Exa then stops the run, and its billing, is up to
+Exa's server.
 
 ## Layout
 
