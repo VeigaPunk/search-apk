@@ -60,8 +60,8 @@ import okio.BufferedSource
  * `GET /res/v1/{web,news}/search`, all against [baseUrl] with the key of the current Brave session.
  *
  * A key whose plan refuses Answers is remembered in [answersRefused], so later questions from that key
- * go straight to web search. A 422 with `SUBSCRIPTION_TOKEN_INVALID` triggers one retry with a
- * refreshed credential.
+ * go straight to web search. A 422 with `SUBSCRIPTION_TOKEN_INVALID` is retried once, and only when a
+ * refreshed credential gives a different key.
  */
 class BraveBackend(
     private val http: OkHttpClient,
@@ -305,18 +305,22 @@ class BraveBackend(
     }
 
     /**
-     * Runs one logical request with the current credential, retrying once with a refreshed credential
-     * when the API rejects the key.
+     * Runs one logical request with the current key. When the API rejects it, asks for the credential
+     * again and retries once, but only when that gives a different key (a new sign-in meanwhile): an
+     * API key cannot be refreshed, so resending the same one would fail the same way.
      */
     private suspend fun <T> withKey(block: suspend (String) -> T): T {
-        var refreshed = false
+        var key = apiKey(forceRefresh = false)
+        var retried = false
         while (true) {
-            val key = apiKey(refreshed)
             try {
                 return block(key)
             } catch (_: InvalidKeySignal) {
-                if (refreshed) throw unauthorizedFailure()
-                refreshed = true
+                if (retried) throw unauthorizedFailure()
+                val current = apiKey(forceRefresh = true)
+                if (current == key) throw unauthorizedFailure()
+                key = current
+                retried = true
             }
         }
     }

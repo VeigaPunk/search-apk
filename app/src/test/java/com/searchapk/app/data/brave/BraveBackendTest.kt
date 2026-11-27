@@ -410,8 +410,8 @@ class BraveBackendTest {
         assertEquals("/res/v1/chat/completions", second.url.encodedPath)
         assertEquals("refreshed-key", second.headers["X-Subscription-Token"])
 
+        // The same key again: the rejected request is not resent.
         auth = FakeAuth()
-        server.enqueue(errorResponse(422, invalidKeyBody))
         server.enqueue(errorResponse(422, invalidKeyBody))
 
         backend().ask(askRequest()).test {
@@ -425,7 +425,22 @@ class BraveBackendTest {
         }
 
         assertEquals(listOf(false, true), auth.calls)
-        assertEquals(4, server.requestCount)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun discoverInvalidKeyWithAnUnchangedKeyIsNotResent() = runTest {
+        server.enqueue(errorResponse(422, invalidKeyBody))
+
+        try {
+            backend().discover(DiscoverTopic.TOP)
+            fail("expected SearchException")
+        } catch (error: SearchException) {
+            assertEquals(SearchException.Kind.UNAUTHORIZED, error.kind)
+        }
+
+        assertEquals(listOf(false, true), auth.calls)
+        assertEquals(1, server.requestCount)
     }
 
     @Test

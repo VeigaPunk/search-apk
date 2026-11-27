@@ -57,7 +57,8 @@ import okio.BufferedSource
  *
  * Parallel returns an OAuth access token that is itself an API key, so both credential shapes use
  * the `x-api-key` header. Every request fetches a credential through [AuthRepository.credential];
- * a 401 triggers one retry with `forceRefresh = true`.
+ * a 401 is retried once only if `forceRefresh = true` then yields a different credential (a
+ * refreshed OAuth token); an API key cannot be refreshed, so the rejected request is not resent.
  */
 class ParallelBackend(
     private val http: OkHttpClient,
@@ -407,8 +408,9 @@ class ParallelBackend(
         if (count == 1) "Reading 1 source" else "Reading $count sources"
 
     /**
-     * Runs one logical API request with the current credential, retrying once
-     * with a refreshed credential when the server answers 401.
+     * Runs one logical API request with the current credential. On a 401 it asks for the credential
+     * again and retries once, but only when that gives a different one (a refreshed OAuth token, or a
+     * new sign-in meanwhile): resending the same API key would fail the same way.
      */
     private suspend fun <T> withApiKeyRequest(
         client: OkHttpClient,
@@ -417,9 +419,10 @@ class ParallelBackend(
         accept: String,
         handle: suspend (Response) -> T,
     ): T {
-        var refreshed = false
+        var key = apiKey(forceRefresh = false)
+        var retried = false
         while (true) {
-            val request = postRequest(path, apiKey(refreshed), body, accept)
+            val request = postRequest(path, key, body, accept)
             try {
                 return withResponse(client, request) { response ->
                     if (response.code == 401) throw UnauthorizedSignal()
@@ -427,8 +430,11 @@ class ParallelBackend(
                     handle(response)
                 }
             } catch (denied: UnauthorizedSignal) {
-                if (refreshed) throw denied
-                refreshed = true
+                if (retried) throw denied
+                val current = apiKey(forceRefresh = true)
+                if (current == key) throw denied
+                key = current
+                retried = true
             }
         }
     }

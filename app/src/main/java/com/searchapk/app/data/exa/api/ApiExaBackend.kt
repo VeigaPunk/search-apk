@@ -56,7 +56,7 @@ import okio.BufferedSource
  * `POST /search` for the Discover feed, both against [baseUrl].
  *
  * Every HTTP request fetches a credential through [AuthRepository.credential];
- * a 401 triggers one retry with `forceRefresh = true`.
+ * a 401 is retried once only if `forceRefresh = true` then yields a different key.
  */
 class ApiExaBackend(
     private val http: OkHttpClient,
@@ -180,8 +180,9 @@ class ApiExaBackend(
     }
 
     /**
-     * Runs one logical API request with the current credential, retrying once
-     * with a refreshed credential when the server answers 401.
+     * Runs one logical API request with the current key. On a 401 it asks for the credential again
+     * and retries once, but only when that gives a different key (the user signed in with a new one
+     * meanwhile): an API key cannot be refreshed, so resending the same one would fail the same way.
      */
     private suspend fun <T> withApiKeyRequest(
         client: OkHttpClient,
@@ -190,9 +191,10 @@ class ApiExaBackend(
         accept: String,
         handle: suspend (Response) -> T,
     ): T {
-        var refreshed = false
+        var key = apiKey(forceRefresh = false)
+        var retried = false
         while (true) {
-            val request = postRequest(path, apiKey(refreshed), body, accept)
+            val request = postRequest(path, key, body, accept)
             try {
                 return withResponse(client, request) { response ->
                     if (response.code == 401) throw UnauthorizedSignal()
@@ -200,8 +202,11 @@ class ApiExaBackend(
                     handle(response)
                 }
             } catch (_: UnauthorizedSignal) {
-                if (refreshed) throw unauthorizedFailure()
-                refreshed = true
+                if (retried) throw unauthorizedFailure()
+                val current = apiKey(forceRefresh = true)
+                if (current == key) throw unauthorizedFailure()
+                key = current
+                retried = true
             }
         }
     }

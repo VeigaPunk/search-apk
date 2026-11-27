@@ -461,8 +461,7 @@ class ParallelBackendTest {
     }
 
     @Test
-    fun unauthorizedTwiceFailsAfterOneForcedRefresh() = runTest {
-        server.enqueue(errorResponse(401, invalidKeyBody))
+    fun unauthorizedWithAnUnchangedKeyFailsWithoutResending() = runTest {
         server.enqueue(errorResponse(401, invalidKeyBody))
 
         backend().ask(askRequest()).test {
@@ -473,12 +472,28 @@ class ParallelBackendTest {
         }
 
         assertEquals(listOf(false, true), auth.calls)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun unauthorizedTwiceFailsAfterOneRetryWithARefreshedCredential() = runTest {
+        auth.refreshed = Credential.Bearer(Provider.PARALLEL, "refreshed-token")
+        server.enqueue(errorResponse(401, invalidKeyBody))
+        server.enqueue(errorResponse(401, invalidKeyBody))
+
+        backend().ask(askRequest()).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            assertEquals(SearchException.Kind.UNAUTHORIZED, (awaitError() as SearchException).kind)
+        }
+
+        assertEquals(listOf(false, true), auth.calls)
         assertEquals(2, server.requestCount)
+        assertEquals("test-key", server.takeRequest().headers["x-api-key"])
+        assertEquals("refreshed-token", server.takeRequest().headers["x-api-key"])
     }
 
     @Test
     fun liveUnauthorizedBodyUsesTheSignInMessage() = runTest {
-        server.enqueue(errorResponse(401, liveInvalidKeyBody))
         server.enqueue(errorResponse(401, liveInvalidKeyBody))
 
         backend().ask(askRequest()).test {
@@ -652,12 +667,11 @@ class ParallelBackendTest {
     fun rejectedRelatedRequestWithCurrentCredentialDoesNotFailTheAnswer() = runTest {
         server.enqueue(sseResponse(answerStream("answer")))
         server.enqueue(errorResponse(401))
-        server.enqueue(errorResponse(401))
 
         val events = backend().ask(askRequest()).toList()
 
         assertEquals(listOf(AnswerEvent.TextDelta("answer")), events.filterIsInstance<AnswerEvent.TextDelta>())
-        assertEquals(3, server.requestCount)
+        assertEquals(2, server.requestCount)
     }
 
     @Test
