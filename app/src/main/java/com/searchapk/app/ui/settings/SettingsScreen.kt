@@ -104,9 +104,12 @@ import com.searchapk.app.ui.theme.AppTheme
 import kotlinx.coroutines.CancellationException
 import com.searchapk.app.ui.theme.JetBrainsMono
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -136,13 +139,14 @@ internal class SettingsViewModel(
         viewModelScope.launch { settingsRepo.update { it.copy(defaultMode = mode) } }
     }
 
-    /** One-shot message for the snackbar; cleared once shown. */
-    var notice by mutableStateOf<String?>(null)
-        private set
+    private val noticeChannel = Channel<String>(Channel.BUFFERED)
+
+    /** One-off messages for the snackbar; each is delivered once, so a rotation does not repeat it. */
+    val notices: Flow<String> = noticeChannel.receiveAsFlow()
 
     fun clearHistory() {
         viewModelScope.launch {
-            notice = try {
+            val message = try {
                 threads.clear()
                 "History cleared"
             } catch (e: CancellationException) {
@@ -150,6 +154,7 @@ internal class SettingsViewModel(
             } catch (e: SearchException) {
                 e.message
             }
+            message?.let(noticeChannel::trySend)
         }
     }
 
@@ -162,15 +167,11 @@ internal class SettingsViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SearchException) {
-                notice = e.message
+                e.message?.let(noticeChannel::trySend)
             } finally {
                 signingOut = false
             }
         }
-    }
-
-    fun noticeShown() {
-        notice = null
     }
 }
 
@@ -187,12 +188,8 @@ fun SettingsScreen(container: AppContainer, onBack: () -> Unit) {
     val context = LocalContext.current
     val version = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
     val snackbar = remember { SnackbarHostState() }
-    val notice = vm.notice
-    LaunchedEffect(notice) {
-        if (notice != null) {
-            snackbar.showSnackbar(notice)
-            vm.noticeShown()
-        }
+    LaunchedEffect(vm) {
+        vm.notices.collect { snackbar.showSnackbar(it) }
     }
 
     SettingsContent(
