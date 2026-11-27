@@ -143,9 +143,16 @@ first.
 ```sh
 export ANDROID_HOME=$HOME/Android/Sdk      # platform android-36, build-tools 36.0.0
 ./gradlew :app:assembleDebug               # → app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:assembleRelease             # → app/build/outputs/apk/release/ (R8-shrunk)
 ./gradlew :app:testDebugUnitTest           # JVM unit tests
+./gradlew :app:lintDebug                   # Android lint; errors fail the build
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+`assembleRelease` signs the APK when `keystore.properties` exists in the project root
+(git-ignored; keys `storeFile`, `storePassword`, `keyAlias`, `keyPassword`) and writes
+`app-release.apk`. Without that file it writes `app-release-unsigned.apk`, which has
+to be signed before Android installs it.
 
 `local.properties` is git-ignored; use the `ANDROID_HOME` environment variable.
 `gradle.properties` keeps each build small (2.5 GB heap, in-process Kotlin compiler,
@@ -155,18 +162,31 @@ Toolchain: Gradle 9.6.1 (wrapper), AGP 9.5.2 with built-in Kotlin, Kotlin 2.4.21
 
 ### Releases
 
-Prebuilt debug-signed APKs are on the
-[releases page](https://github.com/VeigaPunk/search-apk/releases) as
-`search-<versionName>-debug.apk`. To cut one:
+Release-signed APKs are on the
+[releases page](https://github.com/VeigaPunk/search-apk/releases). Every release
+carries its APK under the same asset name, `search-apk.apk`, so
+<https://github.com/VeigaPunk/search-apk/releases/latest/download/search-apk.apk>
+always resolves to the latest one. To cut a release:
 
 1. Bump `versionCode` and `versionName` in `app/build.gradle.kts` (the MCP client
-   version and the Settings version row both read them).
-2. `./gradlew :app:lintDebug :app:testDebugUnitTest :app:assembleDebug`.
-3. Check that `apksigner verify --print-certs` shows the same certificate SHA-256 as
-   the previous release's APK; a different debug keystore blocks installing over it.
-4. Update the download link and version at the top of this README.
-5. Commit, push, then
-   `gh release create v<versionName> search-<versionName>-debug.apk --target main`.
+   version and the Settings version row both read them) and add
+   `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`.
+2. `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease :app:assembleFixture`,
+   then walk the fixture APK on an emulator: it is the release build pointed at the
+   fixture server, so it shows what R8 broke.
+3. Check the signer: `apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk`
+   must show certificate SHA-256
+   `15e8f8b1bdc371e479333347733b96319352445f78958aa7675196f9729ed252`. An APK signed
+   with any other key cannot update an installed copy.
+4. Commit, tag and push, then copy the APK to `search-apk.apk` and run
+   `gh release create v<versionName> search-apk.apk --target main`.
+
+The signing key is not in this repository. Losing it means no further updates to
+installed copies.
+
+Releases 0.3.1 and older were signed with a debug key, so Android will not install a
+release-signed build over them: uninstall the old app first. Threads are stored only on
+the device and are removed with it; export the ones you want to keep.
 
 ### Why some libraries are not the newest release
 
@@ -194,9 +214,10 @@ the versions above in `gradle/libs.versions.toml`.
 There are no provider credentials on the build host, so a separate `fixture` build
 type exercises the real app against deterministic, spec-shaped responses from all
 three providers. `./gradlew :app:assembleFixture` produces
-`app/build/outputs/apk/fixture/app-fixture.apk` with the same `applicationId` and
-debug signing as the debug APK, so installing it replaces the debug install rather
-than adding a second app.
+`app/build/outputs/apk/fixture/app-fixture.apk`: the release build (same R8 shrinking,
+not debuggable) with the changes below, under the same `applicationId`. It is signed
+with the debug key, so it installs over a debug APK, but a release-signed install has
+to be uninstalled first.
 
 What the variant changes:
 
@@ -211,15 +232,16 @@ What the variant changes:
 - `app/src/fixture/AndroidManifest.xml` sets `android:usesCleartextTraffic="true"`
   (the fixture server is plain HTTP on the host loopback).
 
-The `debug` build (and a release build) contains neither the interceptor nor the
-cleartext flag: `app/src/debug` and `app/src/release` provide a no-op
-`BuildHooks.configure`.
+The `debug` and `release` builds contain neither the interceptor nor the cleartext
+flag: `app/src/debug` and `app/src/release` provide a no-op `BuildHooks.configure`.
 
 > [!WARNING]
-> Because the fixture APK replaces the debug install and shares its data, it also
+> Because the fixture APK replaces a debug install and shares its data, it also
 > inherits a credential stored by that install and would send it to the fixture server
 > over plain HTTP. Sign out, or run `adb shell pm clear com.searchapk.app`, before
-> installing the fixture build over an app that is signed in with a real account or key.
+> installing the fixture build over a debug build that is signed in with a real account
+> or key. (A release-signed install cannot be replaced by it; uninstalling that one
+> deletes its data, credential included.)
 
 Start the fixture server on the host (Bun, no dependencies):
 
