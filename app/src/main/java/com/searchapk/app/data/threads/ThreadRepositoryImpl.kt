@@ -190,7 +190,8 @@ class ThreadRepositoryImpl internal constructor(
     private fun quarantine(cause: IllegalArgumentException) {
         val aside = File(file.parentFile, "${quarantinePrefix()}${System.currentTimeMillis()}.json")
         Files.move(file.toPath(), aside.toPath())
-        Log.w(TAG, "Malformed thread store kept as ${aside.name}", cause)
+        // Only the type: a decoding error's message quotes part of the stored history.
+        Log.w(TAG, "Malformed thread store kept as ${aside.name} (${cause.javaClass.simpleName})")
     }
 
     private fun quarantinePrefix() = "${file.nameWithoutExtension}.corrupt-"
