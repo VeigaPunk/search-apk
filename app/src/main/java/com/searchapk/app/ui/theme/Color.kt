@@ -4,8 +4,8 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
 /**
- * Extra design tokens beyond the Material 3 colour scheme. Read them with `AppTheme.colors`;
- * slices never hard-code colours.
+ * Extra design tokens beyond the Material 3 colour scheme. Screens read them with
+ * `AppTheme.colors` instead of hard-coding colours.
  *
  * Surfaces, from lowest to highest: `MaterialTheme.colorScheme.background` (page) →
  * [surfaceSunken] (wells, inline code, pressed rows) → [surfaceRaised] (cards, ask bar, sheets).
