@@ -237,7 +237,7 @@ class AuthRepositoryImpl internal constructor(
             tokenEndpoint = metadata.tokenEndpoint,
             revocationEndpoint = metadata.revocationEndpoint,
             intervalMs = grant.interval * 1_000,
-            expiresAt = clock() + grant.expiresIn * 1_000,
+            expiresAt = millisFromNow(grant.expiresIn),
         )
         val waiting = DeviceSignIn(pending.provider, pending.userCode, pending.pageUrl, pending.expiresAt)
 
@@ -541,6 +541,7 @@ class AuthRepositoryImpl internal constructor(
             accessToken = response.accessToken,
             refreshToken = response.refreshToken ?: refreshToken,
             expiresAt = expiresAt(response),
+            lifetimeMs = lifetimeMs(response),
         )
         val claims = TokenClaims.profile(json, response)
         var applied = false
@@ -606,6 +607,7 @@ class AuthRepositoryImpl internal constructor(
         accessToken = response.accessToken,
         refreshToken = response.refreshToken,
         expiresAt = expiresAt(response),
+        lifetimeMs = lifetimeMs(response),
         clientId = clientId,
         tokenEndpoint = tokenEndpoint,
         revocationEndpoint = revocationEndpoint,
@@ -681,12 +683,23 @@ class AuthRepositoryImpl internal constructor(
             "${provider.label} has no account sign-in. Sign in with an API key instead.",
         )
 
-    private fun StoredTokens.isFresh(): Boolean = expiresAt - clock() > REFRESH_MARGIN_MS
+    /** A short-lived token keeps half its lifetime, so it is not refreshed (and rotated) on every call. */
+    private fun StoredTokens.isFresh(): Boolean =
+        expiresAt - clock() > minOf(REFRESH_MARGIN_MS, (lifetimeMs ?: Long.MAX_VALUE) / 2)
 
     private fun StoredTokens.bearer() = Credential.Bearer(provider, accessToken)
 
     private fun expiresAt(response: TokenResponse): Long =
-        response.expiresIn?.takeIf { it > 0 }?.let { clock() + it * 1_000 } ?: Long.MAX_VALUE
+        response.expiresIn?.takeIf { it > 0 }?.let(::millisFromNow) ?: Long.MAX_VALUE
+
+    private fun lifetimeMs(response: TokenResponse): Long? =
+        response.expiresIn?.takeIf { it > 0 }?.let { if (it >= Long.MAX_VALUE / 1_000) Long.MAX_VALUE else it * 1_000 }
+
+    /** [seconds] from now as epoch millis, saturating at [Long.MAX_VALUE] instead of overflowing. */
+    private fun millisFromNow(seconds: Long): Long {
+        val now = clock()
+        return if (seconds >= (Long.MAX_VALUE - now) / 1_000) Long.MAX_VALUE else now + seconds * 1_000
+    }
 
     private fun AuthRecord.toState(): AuthState = session()?.let { AuthState.SignedIn(it) } ?: AuthState.SignedOut
 
@@ -742,7 +755,7 @@ class AuthRepositoryImpl internal constructor(
     }
 
     internal companion object {
-        /** Refresh when the access token has less than this left. */
+        /** Refresh when the access token has less than this left (or less than half its lifetime, if shorter). */
         const val REFRESH_MARGIN_MS = 60_000L
 
         /** How long after the app resumes a redirect may still arrive before the attempt counts as cancelled. */

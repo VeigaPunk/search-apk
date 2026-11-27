@@ -792,6 +792,42 @@ class AuthRepositoryImplTest {
         assertEquals("refresh-1", store.record.tokens?.refreshToken)
     }
 
+    private suspend fun TestScope.refreshesForLifetime(expiresIn: Long): AuthRepositoryImpl {
+        store.record = signedIn(expiresAt = now - 1)
+        exa.token = { jsonResponse(200, tokenJson("access-1", "refresh-1", expiresIn = expiresIn)) }
+        val repo = repo()
+        assertEquals(Credential.Bearer(Provider.EXA, "access-1"), repo.credential())
+        // The token just issued is used, not refreshed (and its refresh token rotated) on the next call.
+        assertEquals(Credential.Bearer(Provider.EXA, "access-1"), repo.credential())
+        assertEquals(1, exa.requestsTo("/oauth/token").size)
+        return repo
+    }
+
+    @Test
+    fun aThirtySecondTokenIsUsedForHalfItsLifetime() = runTest {
+        val repo = refreshesForLifetime(expiresIn = 30)
+        testScheduler.advanceTimeBy(16_000)
+        repo.credential()
+        assertEquals(2, exa.requestsTo("/oauth/token").size)
+    }
+
+    @Test
+    fun aSixtySecondTokenIsUsedForHalfItsLifetime() = runTest {
+        val repo = refreshesForLifetime(expiresIn = 60)
+        testScheduler.advanceTimeBy(29_000)
+        repo.credential()
+        assertEquals(1, exa.requestsTo("/oauth/token").size)
+        testScheduler.advanceTimeBy(2_000)
+        repo.credential()
+        assertEquals(2, exa.requestsTo("/oauth/token").size)
+    }
+
+    @Test
+    fun anAbsurdLifetimeSaturatesInsteadOfOverflowing() = runTest {
+        refreshesForLifetime(expiresIn = Long.MAX_VALUE)
+        assertEquals(Long.MAX_VALUE, store.record.tokens?.expiresAt)
+    }
+
     @Test
     fun concurrentCredentialCallsRefreshOnce() = runTest {
         store.record = signedIn(expiresAt = now - 1)

@@ -37,6 +37,8 @@ internal data class StoredTokens(
     val clientId: String,
     val tokenEndpoint: String,
     val revocationEndpoint: String?,
+    /** The access token's lifetime the server gave, in millis; null when it did not say (or before this was stored). */
+    val lifetimeMs: Long? = null,
 )
 
 /** Account details found in the token response; any of them may be missing. */
