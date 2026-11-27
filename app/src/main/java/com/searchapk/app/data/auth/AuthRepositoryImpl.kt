@@ -496,18 +496,23 @@ class AuthRepositoryImpl internal constructor(
         }
     }
 
-    override suspend fun credential(forceRefresh: Boolean): Credential {
+    override suspend fun credential(forceRefresh: Boolean): Credential = current(rejected = null, forceRefresh)
+
+    override suspend fun credential(rejected: Credential): Credential = current(rejected, forceRefresh = false)
+
+    private suspend fun current(rejected: Credential?, forceRefresh: Boolean): Credential {
         restored.join()
         val seen = record
         seen.apiKey?.let { return Credential.ApiKey(it.provider, it.key) }
         val tokens = seen.tokens ?: throw signedOut()
-        if (!forceRefresh && tokens.isFresh()) return tokens.bearer()
+        if (!forceRefresh && rejected != tokens.bearer() && tokens.isFresh()) return tokens.bearer()
 
         val job = refreshLock.withLock {
             val latest = record.tokens ?: throw signedOut()
             // Another caller refreshed while this one waited: its token is the fresh one.
             if (latest.accessToken != tokens.accessToken && latest.isFresh()) return latest.bearer()
-            if (!forceRefresh && latest.isFresh()) return latest.bearer()
+            // Only the token that was refused needs replacing; a 401 for an older one is already handled.
+            if (!forceRefresh && rejected != latest.bearer() && latest.isFresh()) return latest.bearer()
             refreshJob?.takeIf { it.isActive } ?: scope.async(io) { refresh(latest) }.also { refreshJob = it }
         }
         return job.await()

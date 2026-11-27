@@ -6,6 +6,7 @@ import com.searchapk.app.core.Credential
 import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.Session
+import com.searchapk.app.data.exa.mcp.bearerTokens
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -813,6 +814,42 @@ class AuthRepositoryImplTest {
 
         assertTrue(results.all { it == Credential.Bearer(Provider.EXA, "access-1") })
         assertEquals(1, exa.requestsTo("/oauth/token").size)
+    }
+
+    @Test
+    fun aLate401ForAnAlreadyReplacedTokenDoesNotRefreshAgain() = runTest {
+        store.record = signedIn(expiresAt = now + 3_600_000)
+        val repo = repo()
+
+        // Requests A and B both went out with access-0 and both got 401. A's 401 lands first.
+        assertEquals(Credential.Bearer(Provider.EXA, "access-1"), repo.credential(rejected = Credential.Bearer(Provider.EXA, "access-0")))
+        // B's 401 (also for access-0) lands after A's refresh finished; access-1 is current and fresh.
+        assertEquals(Credential.Bearer(Provider.EXA, "access-1"), repo.credential(rejected = Credential.Bearer(Provider.EXA, "access-0")))
+
+        assertEquals(1, exa.requestsTo("/oauth/token").size)
+    }
+
+    @Test
+    fun twoMcpRequestsRefusedWithTheSameTokenRefreshOnce() = runTest {
+        store.record = signedIn(expiresAt = now + 3_600_000)
+        val tokens = bearerTokens(repo())
+
+        assertEquals("access-0", tokens.token(rejected = null))
+        assertEquals("access-1", tokens.token(rejected = "access-0"))
+        assertEquals("access-1", tokens.token(rejected = "access-0"))
+
+        assertEquals(1, exa.requestsTo("/oauth/token").size)
+    }
+
+    @Test
+    fun a401ForTheCurrentTokenStillRefreshes() = runTest {
+        store.record = signedIn(expiresAt = now + 3_600_000)
+        val repo = repo()
+        repo.credential(rejected = Credential.Bearer(Provider.EXA, "access-0"))
+        exa.token = { jsonResponse(200, tokenJson("access-2", "refresh-2")) }
+
+        assertEquals(Credential.Bearer(Provider.EXA, "access-2"), repo.credential(rejected = Credential.Bearer(Provider.EXA, "access-1")))
+        assertEquals(2, exa.requestsTo("/oauth/token").size)
     }
 
     @Test

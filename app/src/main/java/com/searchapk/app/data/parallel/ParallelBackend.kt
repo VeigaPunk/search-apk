@@ -419,10 +419,10 @@ class ParallelBackend(
         accept: String,
         handle: suspend (Response) -> T,
     ): T {
-        var key = apiKey(forceRefresh = false)
+        var credential = parallelCredential()
         var retried = false
         while (true) {
-            val request = postRequest(path, key, body, accept)
+            val request = postRequest(path, credential.secret(), body, accept)
             try {
                 return withResponse(client, request) { response ->
                     if (response.code == 401) throw UnauthorizedSignal()
@@ -431,9 +431,9 @@ class ParallelBackend(
                 }
             } catch (denied: UnauthorizedSignal) {
                 if (retried) throw denied
-                val current = apiKey(forceRefresh = true)
-                if (current == key) throw denied
-                key = current
+                val current = parallelCredential(rejected = credential)
+                if (current == credential) throw denied
+                credential = current
                 retried = true
             }
         }
@@ -473,16 +473,20 @@ class ParallelBackend(
         }
     }
 
-    private suspend fun apiKey(forceRefresh: Boolean): String {
-        val credential = auth.credential(forceRefresh)
-        val key = when (credential) {
-            is Credential.ApiKey -> credential.key.takeIf { credential.provider == Provider.PARALLEL }
-            is Credential.Bearer -> credential.accessToken.takeIf { credential.provider == Provider.PARALLEL }
-        }
-        return key ?: throw SearchException(
+    /** The current Parallel credential; after a 401 for [rejected], the one to retry with. */
+    private suspend fun parallelCredential(rejected: Credential? = null): Credential {
+        val credential = if (rejected == null) auth.credential() else auth.credential(rejected)
+        if (credential.provider == Provider.PARALLEL) return credential
+        throw SearchException(
             SearchException.Kind.UNAUTHORIZED,
             "Sign in to Parallel to continue.",
         )
+    }
+
+    /** Parallel's OAuth access token is itself an API key, so both shapes go in `x-api-key`. */
+    private fun Credential.secret(): String = when (this) {
+        is Credential.ApiKey -> key
+        is Credential.Bearer -> accessToken
     }
 
     private fun postRequest(path: String, apiKey: String, body: String, accept: String): Request =

@@ -42,9 +42,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.BufferedSource
 
-/** Supplies the bearer token for one request; `null` sends none (keyless access, used only by the live test). */
+/**
+ * Supplies the bearer token for one request; `null` sends none (keyless access, used only by the live
+ * test). [rejected] is the token the server just refused with a 401, so it can be replaced.
+ */
 internal fun interface AccessTokens {
-    suspend fun token(forceRefresh: Boolean): String?
+    suspend fun token(rejected: String?): String?
 }
 
 /** A tool from `tools/list`, with just enough of its input schema to adapt the arguments we send. */
@@ -72,8 +75,8 @@ internal class ToolResult(
  * notifications ahead of the reply).
  *
  * One session per access token: a different token (new sign-in or refresh) opens a new
- * session, an expired session is reopened once, and an HTTP 401 retries once with a
- * force-refreshed token. A request abandoned by its caller is reported to the server with
+ * session, an expired session is reopened once, and an HTTP 401 retries once with the token
+ * that replaces the refused one. A request abandoned by its caller is reported to the server with
  * `notifications/cancelled`.
  */
 internal class McpClient(
@@ -129,19 +132,19 @@ internal class McpClient(
     }
 
     private suspend fun <T> withSession(block: suspend (McpSession) -> T): T {
-        var forceRefresh = false
+        var rejected: String? = null
         var refreshed = false
         var reopened = false
         while (true) {
-            val token = tokens.token(forceRefresh)
-            forceRefresh = false
+            val token = tokens.token(rejected)
+            rejected = null
             try {
                 return block(session(token))
             } catch (e: HttpStatusException) {
                 when {
                     e.code == 401 && !refreshed -> {
                         refreshed = true
-                        forceRefresh = true
+                        rejected = token
                         drop(token)
                     }
                     e.sessionExpired && !reopened -> {

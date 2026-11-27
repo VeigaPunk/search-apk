@@ -191,7 +191,7 @@ class ApiExaBackend(
         accept: String,
         handle: suspend (Response) -> T,
     ): T {
-        var key = apiKey(forceRefresh = false)
+        var key = apiKey()
         var retried = false
         while (true) {
             val request = postRequest(path, key, body, accept)
@@ -203,7 +203,7 @@ class ApiExaBackend(
                 }
             } catch (_: UnauthorizedSignal) {
                 if (retried) throw unauthorizedFailure()
-                val current = apiKey(forceRefresh = true)
+                val current = apiKey(rejected = key)
                 if (current == key) throw unauthorizedFailure()
                 key = current
                 retried = true
@@ -245,9 +245,10 @@ class ApiExaBackend(
         }
     }
 
-    private suspend fun apiKey(forceRefresh: Boolean): String {
+    /** The current Exa API key; after a 401 for [rejected], the key to retry with. */
+    private suspend fun apiKey(rejected: String? = null): String {
         val credential = try {
-            auth.credential(forceRefresh)
+            if (rejected == null) auth.credential() else auth.credential(Credential.ApiKey(Provider.EXA, rejected))
         } catch (error: SearchException) {
             if (error.kind == SearchException.Kind.UNAUTHORIZED) throw CredentialFailure(error)
             throw error

@@ -25,10 +25,17 @@ interface AuthRepository {
 
     /**
      * Credential for a network call. Refreshes an expired OAuth access token;
-     * forceRefresh = true after a 401. Throws SearchException(UNAUTHORIZED) when
+     * forceRefresh = true refreshes even a fresh one. Throws SearchException(UNAUTHORIZED) when
      * signed out or when the refresh fails (and moves state to SignedOut).
      */
     suspend fun credential(forceRefresh: Boolean = false): Credential
+
+    /**
+     * Credential to retry with after the server refused [rejected] (a 401). Refreshes only while
+     * [rejected] is still the stored credential: when another caller has already replaced it, the
+     * current one is returned, so a late 401 for an old token does not refresh (and rotate) again.
+     */
+    suspend fun credential(rejected: Credential): Credential = credential(forceRefresh = true)
 }
 
 interface SettingsRepository {

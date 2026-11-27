@@ -87,7 +87,7 @@ class BraveBackend(
                     answer(key, request)
                 } catch (_: PlanRefusalSignal) {
                     answersRefused.add(key)
-                    searchFallback(apiKey(forceRefresh = false), request)
+                    searchFallback(apiKey(), request)
                 }
             }
         }
@@ -312,14 +312,14 @@ class BraveBackend(
      * API key cannot be refreshed, so resending the same one would fail the same way.
      */
     private suspend fun <T> withKey(block: suspend (String) -> T): T {
-        var key = apiKey(forceRefresh = false)
+        var key = apiKey()
         var retried = false
         while (true) {
             try {
                 return block(key)
             } catch (_: InvalidKeySignal) {
                 if (retried) throw unauthorizedFailure()
-                val current = apiKey(forceRefresh = true)
+                val current = apiKey(rejected = key)
                 if (current == key) throw unauthorizedFailure()
                 key = current
                 retried = true
@@ -327,8 +327,9 @@ class BraveBackend(
         }
     }
 
-    private suspend fun apiKey(forceRefresh: Boolean): String =
-        when (val credential = auth.credential(forceRefresh)) {
+    /** The current Brave key; after a rejection of [rejected], the key to retry with. */
+    private suspend fun apiKey(rejected: String? = null): String =
+        when (val credential = if (rejected == null) auth.credential() else auth.credential(Credential.ApiKey(Provider.BRAVE, rejected))) {
             is Credential.ApiKey ->
                 if (credential.provider == Provider.BRAVE) credential.key else throw missingKeyFailure()
             is Credential.Bearer -> throw missingKeyFailure()

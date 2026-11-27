@@ -1,5 +1,6 @@
 package com.searchapk.app.data.exa.mcp
 
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineStart
@@ -16,6 +17,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import mockwebserver3.MockResponse
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -94,5 +96,21 @@ class McpClientTest {
 
         assertTrue(WEB_SEARCH in tools)
         assertEquals(listOf(null, "page-2"), server.calls("tools/list").map { it.params?.get("cursor").asString })
+    }
+
+    @Test
+    fun a401NamesTheRefusedTokenWhenAskingForTheNextOne() = runBlocking {
+        server.intercept = { rpc ->
+            if (rpc.headers["Authorization"] == "Bearer token-1") MockResponse.Builder().code(401).build() else null
+        }
+        val asked = CopyOnWriteArrayList<String?>()
+        val client = McpClient(OkHttpClient(), testJson, server.endpoint.toHttpUrl(), AccessTokens { rejected ->
+            asked += rejected
+            if (rejected == null) "token-1" else "token-2"
+        })
+
+        client.tools()
+
+        assertEquals(listOf(null, "token-1"), asked)
     }
 }
