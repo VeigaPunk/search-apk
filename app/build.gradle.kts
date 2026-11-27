@@ -52,12 +52,12 @@ android {
             signingConfig = signingConfigs.findByName("release")
         }
         create("fixture") {
-            initWith(getByName("debug"))
-            matchingFallbacks += "debug"
-            isDebuggable = true
+            // The release build plus the fixture interceptor (src/fixture), so a fixture run
+            // exercises the shrunk code that ships. Debug-signed and same applicationId: it
+            // replaces a debug install, but a release-signed install has to be uninstalled first.
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
             signingConfig = signingConfigs.getByName("debug")
-            // Same applicationId as debug on purpose: installing the fixture APK
-            // replaces the debug install instead of adding a second app.
             buildConfigField("String", "FIXTURE_BASE_URL", "\"http://10.0.2.2:$fixturePort\"")
         }
     }
