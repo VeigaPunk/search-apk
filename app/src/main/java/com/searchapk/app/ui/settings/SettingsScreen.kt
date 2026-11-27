@@ -118,6 +118,7 @@ import kotlinx.coroutines.withContext
 
 private const val FONT_LICENSE_ASSET = "licenses/JetBrainsMono-OFL.txt"
 private const val APACHE_LICENSE_ASSET = "licenses/Apache-2.0.txt"
+private const val PROTOBUF_LICENSE_ASSET = "licenses/protobuf-BSD-3-Clause.txt"
 
 internal class SettingsViewModel(
     private val auth: AuthRepository,
@@ -611,16 +612,20 @@ private fun ConfirmDialog(title: String, text: String, confirmLabel: String, onC
     )
 }
 
-/** Licence texts of what the APK bundles: the font (OFL 1.1) and the Apache-2.0 libraries. */
+/**
+ * Licence texts of what the APK bundles: the font (OFL 1.1), the Apache-2.0 libraries and the
+ * Protocol Buffers runtime that AndroidX DataStore carries (BSD 3-Clause).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LicensesSheet(onDismiss: () -> Unit) {
     val colors = AppTheme.colors
     val context = LocalContext.current
-    val texts by produceState<Pair<String, String>?>(null, context) {
+    val texts by produceState<List<String>?>(null, context) {
         value = withContext(Dispatchers.IO) {
-            fun asset(path: String) = context.assets.open(path).bufferedReader().use { reflowLicenseText(it.readText()) }
-            asset(FONT_LICENSE_ASSET) to asset(APACHE_LICENSE_ASSET)
+            listOf(FONT_LICENSE_ASSET, APACHE_LICENSE_ASSET, PROTOBUF_LICENSE_ASSET).map { path ->
+                context.assets.open(path).bufferedReader().use { reflowLicenseText(it.readText()) }
+            }
         }
     }
     ModalBottomSheet(
@@ -642,9 +647,11 @@ private fun LicensesSheet(onDismiss: () -> Unit) {
                     .padding(horizontal = 24.dp)
                     .padding(bottom = 24.dp),
             ) {
-                LicenseEntry("JetBrains Mono", "Patched by Nerd Fonts · SIL Open Font License 1.1", texts?.first)
+                LicenseEntry("JetBrains Mono", "Patched by Nerd Fonts · SIL Open Font License 1.1", texts?.get(0))
                 Spacer(Modifier.height(24.dp))
-                LicenseEntry("Libraries", ApacheLibraries.joinToString(" · ") + " · Apache License 2.0", texts?.second)
+                LicenseEntry("Libraries", ApacheLibraries.joinToString(" · ") + " · Apache License 2.0", texts?.get(1))
+                Spacer(Modifier.height(24.dp))
+                LicenseEntry("Protocol Buffers", "Bundled in AndroidX DataStore · BSD 3-Clause License", texts?.get(2))
             }
         }
     }

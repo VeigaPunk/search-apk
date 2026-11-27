@@ -44,7 +44,7 @@ internal fun signOutText(session: Session?): String = when {
     else -> "Your history stays on this device."
 }
 
-/** Bundled runtime libraries, all under the Apache License 2.0. */
+/** Bundled runtime libraries under the Apache License 2.0; DataStore's Protocol Buffers runtime is BSD 3-Clause and listed separately. */
 internal val ApacheLibraries = listOf(
     "Kotlin standard library",
     "kotlinx.coroutines",
