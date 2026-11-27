@@ -16,6 +16,7 @@ import kotlinx.serialization.json.put
 import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -69,10 +70,14 @@ internal class OAuthProtocolException(
  *
  * Transport failures surface as [SearchException] (NETWORK, SERVER, RATE_LIMITED); OAuth error
  * bodies as [OAuthProtocolException] so the caller can decide what they mean for the session.
+ *
+ * A URL the server hands out is used only if [isTrustedEndpoint] accepts it: tokens and the PKCE
+ * verifier are sent to these endpoints, and the token and revocation endpoints are stored with the session.
  */
 internal class OAuthClient(
     private val http: OkHttpClient,
     private val json: Json,
+    private val isTrustedEndpoint: (HttpUrl) -> Boolean,
 ) {
     private val noRedirects: OkHttpClient by lazy {
         http.newBuilder().followRedirects(false).followSslRedirects(false).build()
@@ -83,7 +88,10 @@ internal class OAuthClient(
         http.newBuilder().callTimeout(5, TimeUnit.SECONDS).build()
     }
 
-    /** The server's metadata document; fields it omits (or an unusable document) fall back to the provider's known paths. */
+    /**
+     * The server's metadata document; fields it omits or names an untrusted URL in (or an unusable
+     * document) fall back to the provider's known paths.
+     */
     suspend fun metadata(config: OAuthConfig): ServerMetadata {
         val base = config.issuer.trimEnd('/')
         val doc = try {
@@ -98,13 +106,13 @@ internal class OAuthClient(
         }
         val flow = config.flow
         return ServerMetadata(
-            authorizationEndpoint = doc.string("authorization_endpoint")
+            authorizationEndpoint = doc.trustedUrl("authorization_endpoint")
                 ?: (flow as? OAuthFlow.AuthorizationCode)?.let { base + it.authorizationPath },
-            deviceAuthorizationEndpoint = doc.string("device_authorization_endpoint")
+            deviceAuthorizationEndpoint = doc.trustedUrl("device_authorization_endpoint")
                 ?: (flow as? OAuthFlow.DeviceCode)?.let { base + it.deviceAuthorizationPath },
-            tokenEndpoint = doc.string("token_endpoint") ?: base + config.tokenPath,
-            registrationEndpoint = doc.string("registration_endpoint") ?: base + config.registrationPath,
-            revocationEndpoint = doc.string("revocation_endpoint") ?: config.revocationPath?.let { base + it },
+            tokenEndpoint = doc.trustedUrl("token_endpoint") ?: base + config.tokenPath,
+            registrationEndpoint = doc.trustedUrl("registration_endpoint") ?: base + config.registrationPath,
+            revocationEndpoint = doc.trustedUrl("revocation_endpoint") ?: config.revocationPath?.let { base + it },
         )
     }
 
@@ -310,6 +318,10 @@ internal class OAuthClient(
 
     private fun JsonObject?.string(name: String): String? =
         (this?.get(name) as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+
+    /** A URL field, unless it is not a URL [isTrustedEndpoint] accepts. */
+    private fun JsonObject?.trustedUrl(name: String): String? =
+        string(name)?.takeIf { url -> url.toHttpUrlOrNull()?.let(isTrustedEndpoint) == true }
 
     /** A number, or a string holding one. */
     private fun JsonObject.long(name: String): Long? =

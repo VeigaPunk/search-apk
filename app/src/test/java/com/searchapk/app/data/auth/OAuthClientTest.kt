@@ -26,7 +26,7 @@ class OAuthClientTest {
     private val exaConfig = OAuthConfig.EXA.copy(issuer = exa.issuer)
     private val parallelConfig = OAuthConfig.PARALLEL.copy(issuer = parallel.issuer)
     private val exaFlow = OAuthConfig.EXA.flow as OAuthFlow.AuthorizationCode
-    private val client = OAuthClient(testHttp, testJson)
+    private val client = OAuthClient(testHttp, testJson, trustAnyEndpoint)
 
     @After
     fun tearDown() {
@@ -90,6 +90,58 @@ class OAuthClientTest {
         assertEquals("${parallel.issuer}/elsewhere/getKeys/token", fallback.tokenEndpoint)
         assertEquals("${parallel.issuer}/elsewhere/getKeys/register", fallback.registrationEndpoint)
         assertNull(fallback.revocationEndpoint)
+    }
+
+    /** Serves [metadata] as the authorization server metadata document. */
+    private class MetadataServer(@Volatile var metadata: String = "{}") : FakeServer() {
+        override fun route(request: mockwebserver3.RecordedRequest) = jsonResponse(200, metadata)
+    }
+
+    private fun metadataNaming(base: String) =
+        """{"authorization_endpoint":"$base/authorize","token_endpoint":"$base/token",
+           "registration_endpoint":"$base/register","revocation_endpoint":"$base/revoke"}"""
+
+    @Test
+    fun metadataEndpointsThatAreNotHttpsAreNotUsed() = runTest {
+        MetadataServer(metadataNaming("http://attacker.invalid")).use { server ->
+            val strict = OAuthClient(testHttp, testJson) { it.isHttps }
+            val metadata = strict.metadata(exaConfig.copy(issuer = server.issuer))
+            assertEquals("${server.issuer}/oauth/authorize", metadata.authorizationEndpoint)
+            assertEquals("${server.issuer}/api/oauth/token", metadata.tokenEndpoint)
+            assertEquals("${server.issuer}/api/oauth/register", metadata.registrationEndpoint)
+            assertEquals("${server.issuer}/api/oauth/revoke", metadata.revocationEndpoint)
+
+            server.metadata = """{"token_endpoint":"javascript:alert(1)","revocation_endpoint":"not a url"}"""
+            val odd = strict.metadata(exaConfig.copy(issuer = server.issuer))
+            assertEquals("${server.issuer}/api/oauth/token", odd.tokenEndpoint)
+            assertEquals("${server.issuer}/api/oauth/revoke", odd.revocationEndpoint)
+        }
+    }
+
+    @Test
+    fun httpsMetadataEndpointsAreUsed() = runTest {
+        MetadataServer(metadataNaming("https://auth.example")).use { server ->
+            val metadata = OAuthClient(testHttp, testJson) { it.isHttps }.metadata(exaConfig.copy(issuer = server.issuer))
+            assertEquals("https://auth.example/authorize", metadata.authorizationEndpoint)
+            assertEquals("https://auth.example/token", metadata.tokenEndpoint)
+            assertEquals("https://auth.example/register", metadata.registrationEndpoint)
+            assertEquals("https://auth.example/revoke", metadata.revocationEndpoint)
+        }
+    }
+
+    @Test
+    fun plainHttpEndpointsOnTheServersOwnOriginAreUsedOnlyWhenTrusted() = runTest {
+        MetadataServer().use { server ->
+            server.metadata = metadataNaming(server.issuer)
+            val origin = server.server.url("/")
+            val fixtureRule = OAuthClient(testHttp, testJson) {
+                it.isHttps || (it.scheme == origin.scheme && it.host == origin.host && it.port == origin.port)
+            }
+            assertEquals("${server.issuer}/token", fixtureRule.metadata(exaConfig.copy(issuer = server.issuer)).tokenEndpoint)
+
+            val strict = OAuthClient(testHttp, testJson) { it.isHttps }
+            assertEquals("${server.issuer}/api/oauth/token", strict.metadata(exaConfig.copy(issuer = server.issuer)).tokenEndpoint)
+        }
     }
 
     @Test

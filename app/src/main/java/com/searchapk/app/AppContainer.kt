@@ -33,7 +33,13 @@ class AppContainer(context: Context) {
     }
 
     val settings: SettingsRepository = com.searchapk.app.data.settings.SettingsRepositoryImpl(context, appScope)
-    val auth: AuthRepository = com.searchapk.app.data.auth.AuthRepositoryImpl(context, providerHttp, json, appScope)
+    val auth: AuthRepository = com.searchapk.app.data.auth.AuthRepositoryImpl(
+        context,
+        providerHttp,
+        json,
+        appScope,
+        isTrustedEndpoint = BuildHooks::isTrustedEndpoint,
+    )
     val backend: SearchBackend = com.searchapk.app.data.RoutingBackend(
         auth,
         exaApi = com.searchapk.app.data.exa.api.ApiExaBackend(providerHttp, json, auth),

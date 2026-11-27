@@ -1,6 +1,7 @@
 package com.searchapk.app
 
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
@@ -13,12 +14,21 @@ import okhttp3.Response
  * pass through untouched.
  */
 object BuildHooks {
+    private val base = BuildConfig.FIXTURE_BASE_URL.toHttpUrl()
+
     fun configure(builder: OkHttpClient.Builder) {
         builder.addInterceptor(FixtureInterceptor)
     }
 
+    /**
+     * Whether the app may use [url] when a provider's server names it. The fixture server names
+     * plain-http URLs on its own origin (it stands in for the providers' sign-in servers), so
+     * those are accepted here besides https.
+     */
+    fun isTrustedEndpoint(url: HttpUrl): Boolean =
+        url.isHttps || (url.scheme == base.scheme && url.host == base.host && url.port == base.port)
+
     private object FixtureInterceptor : Interceptor {
-        private val base = BuildConfig.FIXTURE_BASE_URL.toHttpUrl()
 
         /** Provider host -> path prefix served by tools/fixture-server. */
         private val routePrefixes = mapOf(

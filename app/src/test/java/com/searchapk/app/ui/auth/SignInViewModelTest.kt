@@ -18,6 +18,7 @@ import com.searchapk.app.data.auth.OAuthClient
 import com.searchapk.app.data.auth.OAuthConfig
 import com.searchapk.app.data.auth.testHttp
 import com.searchapk.app.data.auth.testJson
+import com.searchapk.app.data.auth.trustAnyEndpoint
 import com.searchapk.app.ui.home.MainDispatcherRule
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -214,7 +215,7 @@ class SignInViewModelTest {
         try {
             val repo = AuthRepositoryImpl(
                 store = store,
-                oauth = OAuthClient(testHttp, testJson),
+                oauth = OAuthClient(testHttp, testJson, trustAnyEndpoint),
                 keys = ApiKeyValidator(testHttp, testJson),
                 json = testJson,
                 browserFor = { browser },

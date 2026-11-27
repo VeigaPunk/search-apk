@@ -36,6 +36,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 
 /**
@@ -57,9 +58,15 @@ class AuthRepositoryImpl internal constructor(
     private val oauthConfigs: Map<Provider, OAuthConfig> = OAuthConfig.DEFAULTS,
 ) : AuthRepository {
 
-    constructor(context: Context, http: OkHttpClient, json: Json, appScope: CoroutineScope) : this(
+    constructor(
+        context: Context,
+        http: OkHttpClient,
+        json: Json,
+        appScope: CoroutineScope,
+        isTrustedEndpoint: (HttpUrl) -> Boolean,
+    ) : this(
         store = KeystoreAuthStore(context.applicationContext, json),
-        oauth = OAuthClient(http, json),
+        oauth = OAuthClient(http, json, isTrustedEndpoint),
         keys = ApiKeyValidator(http, json),
         json = json,
         browserFor = ::CustomTabsBrowserSession,

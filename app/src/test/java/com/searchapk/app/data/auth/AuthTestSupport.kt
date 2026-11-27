@@ -17,6 +17,7 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 
 internal val testJson = Json {
@@ -26,6 +27,9 @@ internal val testJson = Json {
 }
 
 internal val testHttp = OkHttpClient()
+
+/** The fake servers are plain http on localhost; tests that are not about endpoint trust accept every URL. */
+internal val trustAnyEndpoint: (HttpUrl) -> Boolean = { true }
 
 internal class InMemoryAuthStore(@Volatile var record: AuthRecord = AuthRecord()) : AuthStore {
     override fun load(): AuthRecord = record

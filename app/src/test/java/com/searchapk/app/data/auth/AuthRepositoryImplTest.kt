@@ -64,7 +64,7 @@ class AuthRepositoryImplTest {
         val appScope = CoroutineScope(SupervisorJob() + dispatcher).also { scopes += it }
         return AuthRepositoryImpl(
             store = persisted,
-            oauth = OAuthClient(testHttp, testJson),
+            oauth = OAuthClient(testHttp, testJson, trustAnyEndpoint),
             keys = ApiKeyValidator(testHttp, testJson, testApiBaseUrls(exa, parallel, brave)),
             json = testJson,
             browserFor = { error("tests drive authorize() directly") },
