@@ -1,5 +1,6 @@
 package com.searchapk.app.ui.discover
 
+import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
 import com.searchapk.app.core.AppSettings
 import com.searchapk.app.core.DiscoverItem
@@ -32,7 +33,7 @@ class DiscoverViewModelTest {
     private val engine = FakeEngine { "t-9" }
     private val settings = FakeSettings(AppSettings(defaultMode = SearchMode.FAST))
 
-    private fun viewModel() = DiscoverViewModel(backend, engine, settings)
+    private fun viewModel(saved: SavedStateHandle = SavedStateHandle()) = DiscoverViewModel(backend, engine, settings, saved)
 
     @Test
     fun showsLoadingThenStories() = runTest {
@@ -135,5 +136,22 @@ class DiscoverViewModelTest {
             storyQuestion(DiscoverItem(title = "EU agrees on USB-C for laptops | The Verge", url = "https://theverge.com/a")),
         )
         assertEquals("Tell me about: theverge.com", storyQuestion(DiscoverItem(title = " ", url = "https://www.theverge.com/a")))
+    }
+
+    @Test
+    fun selectedTopicIsRestoredFromSavedStateAndLoaded() = runTest {
+        val saved = SavedStateHandle()
+        viewModel(saved).selectTopic(DiscoverTopic.entries.last())
+        backend.discoverCalls.clear()
+
+        val restored = viewModel(saved)
+        assertEquals(DiscoverTopic.entries.last(), restored.state.value.topic)
+        assertEquals(listOf(DiscoverTopic.entries.last()), backend.discoverCalls)
+    }
+
+    @Test
+    fun anUnknownSavedTopicFallsBackToTop() = runTest {
+        val vm = viewModel(SavedStateHandle(mapOf("topic" to "GONE")))
+        assertEquals(DiscoverTopic.TOP, vm.state.value.topic)
     }
 }

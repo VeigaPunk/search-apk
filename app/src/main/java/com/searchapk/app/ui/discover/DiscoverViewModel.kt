@@ -1,5 +1,6 @@
 package com.searchapk.app.ui.discover
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.searchapk.app.core.DiscoverItem
@@ -45,14 +46,22 @@ data class DiscoverUiState(
 /**
  * Discover: stories per topic, cached for the life of the screen's ViewModel so switching
  * chips is instant; [refresh] is the only way to reload a topic that already has stories.
+ * The selected topic lives in [savedState] so it survives process death.
  */
 class DiscoverViewModel(
     private val backend: SearchBackend,
     private val engine: ThreadEngine,
     private val settings: SettingsRepository,
+    private val savedState: SavedStateHandle,
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(DiscoverUiState())
+    // Restored by name; a name this build does not know falls back to Top.
+    private val _state = MutableStateFlow(
+        DiscoverUiState(
+            topic = savedState.get<String>(TOPIC_KEY)?.let { name -> DiscoverTopic.entries.firstOrNull { it.name == name } }
+                ?: DiscoverTopic.TOP,
+        ),
+    )
     val state: StateFlow<DiscoverUiState> = _state.asStateFlow()
 
     private val loads = mutableMapOf<DiscoverTopic, Job>()
@@ -62,11 +71,12 @@ class DiscoverViewModel(
     val openThread: Flow<String> = opened.receiveAsFlow()
 
     init {
-        load(DiscoverTopic.TOP, force = false)
+        load(_state.value.topic, force = false)
     }
 
     fun selectTopic(topic: DiscoverTopic) {
         _state.update { it.copy(topic = topic) }
+        savedState[TOPIC_KEY] = topic.name
         load(topic, force = false)
     }
 
@@ -127,6 +137,7 @@ class DiscoverViewModel(
     private companion object {
         const val GENERIC_LOAD_ERROR = "Couldn't load stories. Please try again."
         const val GENERIC_ASK_ERROR = "Couldn't start a thread about this story. Please try again."
+        const val TOPIC_KEY = "topic"
     }
 }
 

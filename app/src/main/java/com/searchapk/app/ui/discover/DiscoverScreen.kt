@@ -67,6 +67,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.searchapk.app.AppContainer
@@ -89,7 +90,9 @@ import kotlinx.coroutines.delay
 @Composable
 fun DiscoverScreen(container: AppContainer, onOpenThread: (String) -> Unit, onOpenSettings: () -> Unit) {
     val auth by container.auth.state.collectAsStateWithLifecycle()
-    val viewModel = viewModel { DiscoverViewModel(container.backend, container.engine, container.settings) }
+    val viewModel = viewModel {
+        DiscoverViewModel(container.backend, container.engine, container.settings, createSavedStateHandle())
+    }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val colors = AppTheme.colors

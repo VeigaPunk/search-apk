@@ -31,7 +31,10 @@ data class HomeUiState(
     val error: String? = null,
 )
 
-/** Home: one ask field that starts a new thread. The field's text lives in [savedState] so it survives process death. */
+/**
+ * Home: one ask field that starts a new thread. The field's text and the picked mode and focus
+ * live in [savedState] so they survive process death.
+ */
 class HomeViewModel(
     private val engine: ThreadEngine,
     private val settings: SettingsRepository,
@@ -55,11 +58,21 @@ class HomeViewModel(
         val error: String? = null,
     )
 
-    private val local = MutableStateFlow(Local())
+    // Restored by name; a name this build does not know falls back to the default.
+    private val local = MutableStateFlow(
+        Local(
+            mode = savedState.get<String>(MODE_KEY)?.let { name -> SearchMode.entries.firstOrNull { it.name == name } },
+            focus = savedState.get<String>(FOCUS_KEY)?.let { name -> Focus.entries.firstOrNull { it.name == name } } ?: Focus.WEB,
+        ),
+    )
 
     val state: StateFlow<HomeUiState> = combine(local, settings.settings) { l, s ->
         HomeUiState(mode = l.mode ?: s.defaultMode, focus = l.focus, submitting = l.submitting, error = l.error)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, HomeUiState(mode = settings.settings.value.defaultMode))
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        HomeUiState(mode = local.value.mode ?: settings.settings.value.defaultMode, focus = local.value.focus),
+    )
 
     private val opened = Channel<String>(Channel.BUFFERED)
 
@@ -71,9 +84,15 @@ class HomeViewModel(
         if (local.value.error != null) local.update { it.copy(error = null) }
     }
 
-    fun onModeChange(mode: SearchMode) = local.update { it.copy(mode = mode) }
+    fun onModeChange(mode: SearchMode) {
+        local.update { it.copy(mode = mode) }
+        savedState[MODE_KEY] = mode.name
+    }
 
-    fun onFocusChange(focus: Focus) = local.update { it.copy(focus = focus) }
+    fun onFocusChange(focus: Focus) {
+        local.update { it.copy(focus = focus) }
+        savedState[FOCUS_KEY] = focus.name
+    }
 
     /** Sends the field's text. The field clears right away and gets the text back if the ask fails. */
     fun submit() = ask(query)
@@ -114,5 +133,7 @@ class HomeViewModel(
     private companion object {
         const val GENERIC_ERROR = "Couldn't start that search. Please try again."
         const val QUERY_KEY = "query"
+        const val MODE_KEY = "mode"
+        const val FOCUS_KEY = "focus"
     }
 }
