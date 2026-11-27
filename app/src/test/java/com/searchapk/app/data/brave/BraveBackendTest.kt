@@ -782,4 +782,25 @@ class BraveBackendTest {
         assertEquals(listOf(AnswerEvent.Status("Searching the web"), AnswerEvent.TextDelta("answer")), events)
     }
 
+    @Test
+    fun planRefusalAfterStreamedTextFailsInsteadOfAppendingTheFallback() = runTest {
+        server.enqueue(
+            sseResponse(
+                sseData(
+                    textChunk("Brave is a partial "),
+                    """{"error":{"status":403,"code":"OPTION_NOT_IN_PLAN","detail":"Research is not in the plan."}}""",
+                ),
+            ),
+        )
+        server.enqueue(jsonResponse(webSearchBody))
+
+        val events = mutableListOf<AnswerEvent>()
+        val failure = runCatching { backend().ask(askRequest(mode = SearchMode.RESEARCH)).collect { events += it } }.exceptionOrNull()
+
+        val text = events.filterIsInstance<AnswerEvent.TextDelta>().joinToString("") { it.text }
+        assertEquals("Brave is a partial ", text)
+        assertEquals(SearchException.Kind.UNKNOWN, (failure as SearchException).kind)
+        assertEquals(1, server.requestCount)
+    }
+
 }

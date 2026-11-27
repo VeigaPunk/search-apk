@@ -187,7 +187,7 @@ class BraveBackend(
         if (payload.isBlank() || payload == DONE) return
         val chunk = parseJsonObject(payload) ?: return
         val error = chunk["error"] as? JsonObject
-        if (error != null) throwStreamFailure(error)
+        if (error != null) throwStreamFailure(error, state)
         val choices = chunk["choices"] as? JsonArray ?: return
         for (element in choices) {
             val delta = (element as? JsonObject)?.get("delta") as? JsonObject ?: continue
@@ -202,6 +202,7 @@ class BraveBackend(
             is StreamPiece.Text -> if (piece.text.isNotEmpty()) {
                 send(AnswerEvent.TextDelta(piece.text))
                 state.textSeen = true
+                state.textSent = true
             }
             is StreamPiece.Citation -> {
                 val number = state.urlNumbers[piece.url] ?: run {
@@ -219,6 +220,7 @@ class BraveBackend(
                     added
                 }
                 send(AnswerEvent.TextDelta("[$number]"))
+                state.textSent = true
             }
             is StreamPiece.Progress -> if (!state.textSeen) send(AnswerEvent.Status(piece.message))
             is StreamPiece.Blindspots -> state.blindspots.add(piece.text)
@@ -357,8 +359,12 @@ class BraveBackend(
         }
     }
 
-    /** Maps an in-stream error chunk; it can never trigger a credential retry. */
-    private fun throwStreamFailure(error: JsonObject): Nothing {
+    /**
+     * Maps an in-stream error chunk; it can never trigger a credential retry. A plan refusal falls
+     * back to web search only before any answer text was sent: after that it ends the partial answer
+     * as a failure rather than appending the search digest to it.
+     */
+    private fun throwStreamFailure(error: JsonObject, state: AnswerState): Nothing {
         val kind = classify(
             BraveError(
                 status = (error["status"] as? JsonPrimitive)?.let(::intValue),
@@ -370,7 +376,8 @@ class BraveBackend(
         )
         throw when (kind) {
             ErrorKind.InvalidKey -> unauthorizedFailure()
-            ErrorKind.PlanRefusal -> PlanRefusalSignal()
+            ErrorKind.PlanRefusal ->
+                if (state.textSent) SearchException(SearchException.Kind.UNKNOWN, STREAM_PLAN_REFUSAL_MESSAGE) else PlanRefusalSignal()
             is ErrorKind.Failure -> kind.exception
         }
     }
@@ -603,6 +610,9 @@ class BraveBackend(
         val urlNumbers: MutableMap<String, Int> = HashMap()
         val blindspots: MutableList<String> = mutableListOf()
         var textSeen: Boolean = false
+
+        /** Any answer text sent, citation markers included. */
+        var textSent: Boolean = false
     }
 
     private companion object {
@@ -640,6 +650,8 @@ class BraveBackend(
         const val FALLBACK_NO_RESULTS = "Brave Search found no results for this question."
         const val FALLBACK_PLAN_REFUSAL_MESSAGE =
             "Your Brave Search API key's plan includes neither Answers nor web search. Use a key from a plan that includes them."
+        const val STREAM_PLAN_REFUSAL_MESSAGE =
+            "Brave Search stopped this answer partway: your API key's plan doesn't include it. Try another mode."
         const val NEWS_PLAN_REFUSAL_MESSAGE =
             "Your Brave Search API key's plan doesn't include news search, so Discover can't load stories. Use a key from a plan that includes the Search API."
         val JSON_MEDIA_TYPE = "application/json".toMediaType()
