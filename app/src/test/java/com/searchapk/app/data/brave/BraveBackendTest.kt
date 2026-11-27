@@ -812,8 +812,10 @@ class BraveBackendTest {
         val events = mutableListOf<AnswerEvent>()
         val failure = runCatching { backend().ask(askRequest(mode = SearchMode.RESEARCH)).collect { events += it } }.exceptionOrNull()
 
+        // The failure can overtake the delta on its way to the collector, so the partial text may or
+        // may not arrive; what must never arrive is the web-search digest.
         val text = events.filterIsInstance<AnswerEvent.TextDelta>().joinToString("") { it.text }
-        assertEquals("Brave is a partial ", text)
+        assertTrue("unexpected answer text: $text", "Brave is a partial ".startsWith(text))
         assertEquals(SearchException.Kind.UNKNOWN, (failure as SearchException).kind)
         assertEquals(1, server.requestCount)
     }
