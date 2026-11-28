@@ -153,8 +153,9 @@ class AuthRepositoryImpl internal constructor(
             // Signed out of this provider while its key was being checked: the sign-out stands.
             if (!ticket.isValid) throw cancelled()
             replaced = it.sessions[provider]?.tokens
-            superseded = attempt.get()
-            // One sign-in at a time: the key replaces any account sign-in's stored request.
+            // One sign-in at a time: the key replaces any account sign-in's stored request. Only the
+            // attempt whose request this removes is superseded; one already stored as signed in is not.
+            superseded = attempt.get()?.takeIf { live -> live.isStoredIn(it) }
             it.signedIn(StoredSession(apiKey = StoredApiKey(provider, trimmed))).copy(pending = null, device = null)
         }
         // Stored: the account sign-in whose request it replaced ends as cancelled and cleans up after itself.
@@ -285,7 +286,7 @@ class AuthRepositoryImpl internal constructor(
         )
         val waiting = DeviceSignIn(pending.provider, pending.userCode, pending.pageUrl, pending.expiresAt)
 
-        val current = Attempt(redirectState = null, ticket)
+        val current = Attempt(redirectState = null, ticket, deviceCode = pending.deviceCode)
         try {
             update {
                 startAttempt(current)
@@ -901,13 +902,18 @@ class AuthRepositoryImpl internal constructor(
     private fun restoredTicket(provider: Provider) = SignInTicket(provider, generation = 0)
 
     /**
-     * One sign-in attempt; [redirectState] identifies its browser callback, or is null for polling.
-     * [ticket] tells whether a sign-out of its provider has ended it.
+     * One sign-in attempt; [redirectState] identifies its browser callback, or is null for polling
+     * the device authorization [deviceCode]. [ticket] tells whether a sign-out of its provider has ended it.
      */
-    private class Attempt(val redirectState: String?, val ticket: SignInTicket) {
+    private class Attempt(val redirectState: String?, val ticket: SignInTicket, val deviceCode: String? = null) {
         /** Completed only when this attempt's redirect is claimed. */
         val redirected = CompletableDeferred<Unit>()
         val result = CompletableDeferred<Session.Account>()
+
+        /** Whether [record] still holds this attempt's request: it has neither finished nor been dropped. */
+        fun isStoredIn(record: AuthRecord): Boolean =
+            (redirectState != null && record.pending?.state == redirectState) ||
+                (deviceCode != null && record.device?.deviceCode == deviceCode)
     }
 
     /** What one device token request said. */

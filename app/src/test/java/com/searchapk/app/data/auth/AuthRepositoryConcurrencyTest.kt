@@ -429,4 +429,37 @@ class AuthRepositoryConcurrencyTest {
         assertEquals("the signed-out sign-in must not show its late failure", RedirectState.Idle, auth.redirectState.value)
         assertEquals(1, exa.requestsTo("/oauth/token").size)
     }
+
+    @Test
+    fun aKeyForAnotherProviderLeavesAnAccountSignInThatAlreadySucceeded() = runBlocking {
+        parallel.deviceToken = { approvedAnswer() }
+        val store = InMemoryAuthStore()
+        val auth = repo(store)
+        val returning = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        // Approved at once: the sign-in is stored, then holds while it brings the app back to the front.
+        val visible = FakeBrowser().apply { comeBack() }
+        val browser = object : BrowserSession by visible {
+            override suspend fun returnToApp() {
+                returning.complete(Unit)
+                release.await()
+            }
+        }
+
+        val signIn = async { runCatching { auth.authorize(Provider.PARALLEL, browser) } }
+        try {
+            withTimeout(5_000) { returning.await() }
+            assertTrue(Provider.PARALLEL in store.record.sessions)
+            assertNull("nothing left for a key to replace", store.record.device)
+
+            auth.signInWithApiKey(Provider.BRAVE, braveKey)
+        } finally {
+            release.complete(Unit)
+        }
+        val outcome = withTimeout(5_000) { signIn.await() }
+
+        assertEquals(setOf(Provider.PARALLEL, Provider.BRAVE), store.record.sessions.keys)
+        assertEquals("the stored sign-in must report success", null, outcome.exceptionOrNull())
+        assertEquals(Provider.PARALLEL, outcome.getOrThrow().provider)
+    }
 }
