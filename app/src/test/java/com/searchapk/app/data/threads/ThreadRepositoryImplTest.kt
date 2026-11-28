@@ -949,4 +949,29 @@ class ThreadRepositoryImplTest {
 
         assertFalse("the writer went idle without deleting the temp file", tmp.exists())
     }
+
+    @Test
+    fun `recovery copies in a directory that could not be listed are deleted once it can be`() = runTest {
+        val outer = File(folder.root, "outer").apply { mkdir() }
+        val directory = File(outer, "store").apply { mkdir() }
+        val store = File(directory, ThreadRepositoryImpl.FILE_NAME).apply { writeText("""{"version":1,"threads":[]}""") }
+        val copy = File(directory, "threads.corrupt-7.json").apply { writeText("older conversation") }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        lateinit var repo: ThreadRepositoryImpl
+        withDirectoryMode(outer, "---------") { restore -> // the store's directory cannot be reached
+            repo = ThreadRepositoryImpl(store, json, settings, CoroutineScope(SupervisorJob() + dispatcher), io = dispatcher)
+            runCurrent()
+            assertFalse(repo.loaded.value)
+
+            restore()
+            testScheduler.advanceTimeBy(120_000)
+            advanceUntilIdle()
+        }
+        assertTrue(repo.loaded.value)
+        repo.upsert(thread("e", 1, turn("e1", provider = Provider.EXA)))
+        advanceUntilIdle()
+
+        assertTrue("the save after recovery did not reach the store", store.readText().contains("Answer e1"))
+        assertFalse("a recovery copy survived its directory becoming reachable and a successful save", copy.exists())
+    }
 }

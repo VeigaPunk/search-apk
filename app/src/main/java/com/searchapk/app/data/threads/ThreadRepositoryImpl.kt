@@ -13,9 +13,11 @@ import com.searchapk.app.core.savesHistory
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.DirectoryIteratorException
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -291,18 +293,32 @@ class ThreadRepositoryImpl internal constructor(
 
     /**
      * Deletes the recovery copies earlier versions made of a damaged store: they were never read back
-     * and can hold answers of a provider whose history is off. A failure leaves [oldCopiesLeft] set, so
-     * the next save tries again. Called under [fileLock].
+     * and can hold answers of a provider whose history is off. Only a directory that does not exist
+     * counts as holding none; any failure to list it, stat an entry or delete one throws and leaves
+     * [oldCopiesLeft] set, so the next save tries again. Called under [fileLock].
      */
     private fun deleteOldCopies() {
         oldCopiesLeft = true
-        val directory = file.toPath().resolveSibling(".")
-        if (Files.exists(directory)) {
-            val name = Regex("${Regex.escape("${file.nameWithoutExtension}.corrupt-")}-?[0-9]+\\.json")
-            Files.newDirectoryStream(directory).use { entries ->
-                for (entry in entries) {
-                    if (name.matches(entry.fileName.toString()) && Files.isRegularFile(entry)) Files.delete(entry)
+        val name = Regex("${Regex.escape("${file.nameWithoutExtension}.corrupt-")}-?[0-9]+\\.json")
+        val entries = try {
+            Files.newDirectoryStream(file.toPath().resolveSibling("."))
+        } catch (_: NoSuchFileException) {
+            oldCopiesLeft = false
+            return
+        }
+        entries.use {
+            try {
+                for (entry in it) {
+                    if (!name.matches(entry.fileName.toString())) continue
+                    val regular = try {
+                        Files.readAttributes(entry, BasicFileAttributes::class.java).isRegularFile
+                    } catch (_: NoSuchFileException) {
+                        false // Gone since it was listed.
+                    }
+                    if (regular) Files.deleteIfExists(entry)
                 }
+            } catch (e: DirectoryIteratorException) {
+                throw checkNotNull(e.cause) // The IOException behind it, so the save fails and is retried.
             }
         }
         oldCopiesLeft = false
@@ -316,6 +332,29 @@ class ThreadRepositoryImpl internal constructor(
     private fun deleteTemp() {
         Files.deleteIfExists(tempFile().toPath())
         tempLeft = false
+    }
+
+    /**
+     * Removes what may be left over: the temp file and old recovery copies, each tried even when the
+     * other cannot be removed. Throws the first failure; what failed stays marked. Called under [fileLock].
+     */
+    private fun removeLeftovers() {
+        var failure: IOException? = null
+        if (tempLeft) {
+            try {
+                deleteTemp()
+            } catch (e: IOException) {
+                failure = e
+            }
+        }
+        if (oldCopiesLeft) {
+            try {
+                deleteOldCopies()
+            } catch (e: IOException) {
+                if (failure == null) failure = e else failure.addSuppressed(e)
+            }
+        }
+        if (failure != null) throw failure
     }
 
     /**
@@ -333,8 +372,7 @@ class ThreadRepositoryImpl internal constructor(
                     save()
                 } finally {
                     // Also when the store needs no rewrite; a failure fails the save, so it is retried.
-                    if (tempLeft) deleteTemp()
-                    if (oldCopiesLeft) deleteOldCopies()
+                    removeLeftovers()
                 }
                 true
             } catch (e: IOException) {
