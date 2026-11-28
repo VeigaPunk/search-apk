@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -382,10 +383,7 @@ internal fun ImageStrip(sources: List<Source>, onOpenSource: (Source) -> Unit, m
     }
 }
 
-/**
- * Quiet row under a finished answer: share, rewrite, and copy, with the provider and mode that
- * produced it, and "not saved" when the answer is shown but not kept ([saved] false).
- */
+/** One row while the attribution and actions fit; the attribution otherwise moves to its own line below. */
 @Composable
 internal fun TurnActions(
     mode: SearchMode,
@@ -399,31 +397,34 @@ internal fun TurnActions(
     modifier: Modifier = Modifier,
 ) {
     val colors = AppTheme.colors
-    Row(
+    FlowRow(
         modifier.fillMaxWidth().padding(start = PageMargin - 12.dp, end = PageMargin - 8.dp, top = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        QuietIconButton(Icons.Outlined.IosShare, "Share answer", onShare)
-        if (showRewrite) QuietIconButton(Icons.Outlined.Autorenew, "Rewrite answer", onRewrite, enabled = canRewrite)
-        QuietIconButton(Icons.Outlined.ContentCopy, "Copy answer", onCopy)
-        // The label takes what the buttons leave and is cut short rather than pushing them out;
-        // "not saved" must stay readable, so that label wraps instead.
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-            Row(
-                Modifier.semantics(mergeDescendants = true) { contentDescription = answeredDescription(mode, provider, saved) },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(mode.icon, contentDescription = null, tint = colors.textSubtle, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    answeredLabel(mode, provider, saved),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.textSubtle,
-                    textAlign = TextAlign.End,
-                    maxLines = if (saved) 1 else 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        Row(
+            Modifier.heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            QuietIconButton(Icons.Outlined.IosShare, "Share answer", onShare)
+            if (showRewrite) QuietIconButton(Icons.Outlined.Autorenew, "Rewrite answer", onRewrite, enabled = canRewrite)
+            QuietIconButton(Icons.Outlined.ContentCopy, "Copy answer", onCopy)
+        }
+        Row(
+            Modifier.heightIn(min = 48.dp).semantics(mergeDescendants = true) {
+                contentDescription = answeredDescription(mode, provider, saved)
+            },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(mode.icon, contentDescription = null, tint = colors.textSubtle, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(
+                answeredLabel(mode, provider, saved),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.textSubtle,
+                textAlign = TextAlign.End,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
