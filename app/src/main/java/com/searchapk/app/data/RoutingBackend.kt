@@ -13,10 +13,11 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 
 /**
- * Sends each call to the backend of the signed-in provider. Exa has two routes: [exaApi]
+ * Sends each call to the backend of the active provider. Exa has two routes: [exaApi]
  * (api.exa.ai) for an API key and [exaMcp] (mcp.exa.ai) for an account token. Parallel's account
  * token is itself an API key, so [parallel] serves both; Brave has API keys only.
- * The choice is made per call, so signing in differently takes effect immediately.
+ * The choice is made when a call starts, so switching provider takes effect with the next call
+ * while the calls already running keep theirs.
  */
 class RoutingBackend(
     private val auth: AuthRepository,

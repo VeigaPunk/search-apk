@@ -19,6 +19,7 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
@@ -31,6 +32,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import mockwebserver3.MockResponse
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponseBody
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
@@ -222,6 +224,31 @@ class ApiExaBackendTest {
         assertEquals("test-key", server.takeRequest().headers["x-api-key"])
         assertEquals("refreshed-key", server.takeRequest().headers["x-api-key"])
         server.takeRequest() // the related call
+    }
+
+    @Test
+    fun anAnswerKeepsTheExaKeyAfterTheUserSwitchesProvider() = runTest {
+        auth.refreshed = Credential.ApiKey(Provider.EXA, "refreshed-key")
+        val replies = ConcurrentLinkedQueue(
+            listOf(errorResponse(401, invalidKeyBody), sseResponse(sseData(textChunk("recovered"))), errorResponse(500)),
+        )
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                // The user makes another provider active while the first request is out.
+                runBlocking { auth.switchTo(Provider.BRAVE) }
+                return replies.poll() ?: errorResponse(500)
+            }
+        }
+
+        backend().ask(askRequest()).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            assertEquals(AnswerEvent.TextDelta("recovered"), awaitItem())
+            awaitComplete()
+        }
+
+        // The refused answer, its retry, then the related call: all with Exa's key.
+        assertEquals(Provider.BRAVE, auth.active)
+        assertEquals(listOf("test-key", "refreshed-key", "refreshed-key"), List(server.requestCount) { server.takeRequest().headers["x-api-key"] })
     }
 
     @Test
@@ -667,24 +694,42 @@ class ApiExaBackendTest {
     private fun errorResponse(code: Int, body: String = """{"requestId":"r","error":"boom","tag":"ERROR"}"""): MockResponse =
         jsonResponse(body, code)
 
+    /**
+     * [current] stands for Exa's stored credential, of whatever shape a test puts there, and a forced
+     * refresh replaces it with [refreshed]; another provider's key answers once [switchTo] makes that
+     * provider active.
+     */
     private class FakeAuth(
         var current: Credential? = Credential.ApiKey(Provider.EXA, "test-key"),
         var refreshed: Credential? = null,
     ) : AuthRepository {
         val calls = mutableListOf<Boolean>()
+        @Volatile var active = Provider.EXA
+            private set
         override val state: StateFlow<AuthState> = MutableStateFlow(AuthState.SignedOut)
 
         override suspend fun signInWithAccount(provider: Provider, activity: Activity): Session.Account = error("unused")
 
         override suspend fun signInWithApiKey(provider: Provider, key: String): Session.ApiKey = error("unused")
 
+        override suspend fun switchTo(provider: Provider) {
+            active = provider
+        }
+
+        override suspend fun signOut(provider: Provider) = Unit
+
         override suspend fun signOut() = Unit
 
-        override suspend fun credential(forceRefresh: Boolean): Credential {
+        override suspend fun credential(forceRefresh: Boolean): Credential = credential(active, forceRefresh)
+
+        override suspend fun credential(provider: Provider, forceRefresh: Boolean): Credential {
+            if (provider != Provider.EXA) return Credential.ApiKey(provider, "other-key")
             calls += forceRefresh
-            if (forceRefresh && refreshed != null) return refreshed!!
+            if (forceRefresh && refreshed != null) current = refreshed
             return current ?: throw SearchException(SearchException.Kind.UNAUTHORIZED, "Signed out")
         }
+
+        override suspend fun credential(rejected: Credential): Credential = credential(rejected.provider, forceRefresh = true)
     }
 
     private companion object {

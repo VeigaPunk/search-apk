@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -352,6 +353,34 @@ class McpExaBackendTest {
         assertTrue(backend().ask(question).toList().last() is AnswerEvent.Related)
         assertEquals(1, auth.forceRefreshes.count { it })
         assertEquals("Bearer token-2", server.calls("initialize").last().headers["Authorization"])
+    }
+
+    @Test
+    fun anAnswerKeepsTheExaAccountAfterTheUserSwitchesProvider() = runTest {
+        server.intercept = { rpc ->
+            when {
+                // The user makes another provider active while the search runs.
+                rpc.toolName == WEB_SEARCH -> {
+                    runBlocking { auth.switchTo(Provider.BRAVE) }
+                    null
+                }
+                // Then Exa refuses the account's token once.
+                rpc.toolName == AGENT_RUN && rpc.headers["Authorization"] == "Bearer token-1" ->
+                    MockResponse.Builder().code(401)
+                        .setHeader("WWW-Authenticate", "Bearer error=\"invalid_token\"")
+                        .setHeader("Content-Type", "application/json")
+                        .body(McpFixtures.INVALID_TOKEN_401_BODY)
+                        .build()
+                else -> null
+            }
+        }
+        scriptSearch()
+        scriptAgentCompletesAfterOnePoll()
+
+        assertTrue(backend().ask(question).toList().last() is AnswerEvent.Related)
+        assertEquals(Provider.BRAVE, auth.active)
+        assertEquals(listOf("Bearer token-1", "Bearer token-2"), server.toolCalls(AGENT_RUN).map { it.headers["Authorization"] }.distinct())
+        assertEquals(1, auth.forceRefreshes.count { it })
     }
 
     @Test

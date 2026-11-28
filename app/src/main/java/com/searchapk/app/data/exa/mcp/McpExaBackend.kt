@@ -167,9 +167,9 @@ class McpExaBackend internal constructor(
     }
 }
 
-/** The signed-in account's OAuth access token; an API-key session cannot use this backend. */
+/** The Exa account's OAuth access token, active or not; an Exa API-key session cannot use this backend. */
 internal fun bearerTokens(auth: AuthRepository) = AccessTokens { rejected ->
-    val credential = if (rejected == null) auth.credential() else auth.credential(Credential.Bearer(Provider.EXA, rejected))
+    val credential = if (rejected == null) auth.credential(Provider.EXA) else auth.credential(Credential.Bearer(Provider.EXA, rejected))
     if (credential is Credential.Bearer && credential.provider == Provider.EXA) {
         credential.accessToken
     } else {

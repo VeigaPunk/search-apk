@@ -56,9 +56,10 @@ import okio.BufferedSource
  * `POST /v1/search` for the Discover feed, both against [baseUrl].
  *
  * Parallel returns an OAuth access token that is itself an API key, so both credential shapes use
- * the `x-api-key` header. Every request fetches a credential through [AuthRepository.credential];
- * a 401 is retried once only if `forceRefresh = true` then yields a different credential (a
- * refreshed OAuth token); an API key cannot be refreshed, so the rejected request is not resent.
+ * the `x-api-key` header. Every request fetches Parallel's credential through
+ * [AuthRepository.credential], active or not, so a running answer keeps Parallel when the user
+ * switches provider; a 401 is retried once only if the credential for the rejected one is different
+ * (a refreshed OAuth token); an API key cannot be refreshed, so the rejected request is not resent.
  */
 class ParallelBackend(
     private val http: OkHttpClient,
@@ -473,9 +474,9 @@ class ParallelBackend(
         }
     }
 
-    /** The current Parallel credential; after a 401 for [rejected], the one to retry with. */
+    /** Parallel's credential; after a 401 for [rejected], the one to retry with. */
     private suspend fun parallelCredential(rejected: Credential? = null): Credential {
-        val credential = if (rejected == null) auth.credential() else auth.credential(rejected)
+        val credential = if (rejected == null) auth.credential(Provider.PARALLEL) else auth.credential(rejected)
         if (credential.provider == Provider.PARALLEL) return credential
         throw SearchException(
             SearchException.Kind.UNAUTHORIZED,

@@ -119,9 +119,15 @@ internal class FakeMcpServer : Closeable {
     override fun close() = server.close()
 }
 
-/** Signed in with an Exa account; a forced refresh hands out the next token. */
+/**
+ * Signed in with an Exa account, and with another provider's key that [switchTo] can make active;
+ * a forced refresh of Exa's credential hands out the next token.
+ */
 internal class FakeAuth(private val tokens: List<String> = listOf("token-1", "token-2")) : AuthRepository {
+    /** Replaces Exa's credential, to give the backend one of the wrong kind. */
     @Volatile var credential: Credential? = null
+    @Volatile var active = Provider.EXA
+        private set
     val forceRefreshes = mutableListOf<Boolean>()
     private var index = 0
 
@@ -131,12 +137,23 @@ internal class FakeAuth(private val tokens: List<String> = listOf("token-1", "to
 
     override suspend fun signInWithApiKey(provider: Provider, key: String): Session.ApiKey = error("unused")
 
+    override suspend fun switchTo(provider: Provider) {
+        active = provider
+    }
+
+    override suspend fun signOut(provider: Provider) = Unit
+
     override suspend fun signOut() = Unit
 
-    override suspend fun credential(forceRefresh: Boolean): Credential {
+    override suspend fun credential(forceRefresh: Boolean): Credential = credential(active, forceRefresh)
+
+    override suspend fun credential(provider: Provider, forceRefresh: Boolean): Credential {
+        if (provider != Provider.EXA) return Credential.ApiKey(provider, "other-key")
         forceRefreshes += forceRefresh
         credential?.let { return it }
         if (forceRefresh) index = (index + 1).coerceAtMost(tokens.lastIndex)
         return Credential.Bearer(Provider.EXA, tokens[index])
     }
+
+    override suspend fun credential(rejected: Credential): Credential = credential(rejected.provider, forceRefresh = true)
 }

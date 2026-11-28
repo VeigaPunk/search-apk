@@ -55,8 +55,9 @@ import okio.BufferedSource
  * Exa backend for the API-key route: `POST /answer` (SSE) for answers and
  * `POST /search` for the Discover feed, both against [baseUrl].
  *
- * Every HTTP request fetches a credential through [AuthRepository.credential];
- * a 401 is retried once only if `forceRefresh = true` then yields a different key.
+ * Every HTTP request fetches Exa's credential through [AuthRepository.credential], active or not,
+ * so a running answer keeps Exa when the user switches provider; a 401 is retried once only if the
+ * credential for the rejected key is a different key.
  */
 class ApiExaBackend(
     private val http: OkHttpClient,
@@ -245,10 +246,10 @@ class ApiExaBackend(
         }
     }
 
-    /** The current Exa API key; after a 401 for [rejected], the key to retry with. */
+    /** The Exa API key; after a 401 for [rejected], the key to retry with. */
     private suspend fun apiKey(rejected: String? = null): String {
         val credential = try {
-            if (rejected == null) auth.credential() else auth.credential(Credential.ApiKey(Provider.EXA, rejected))
+            if (rejected == null) auth.credential(Provider.EXA) else auth.credential(Credential.ApiKey(Provider.EXA, rejected))
         } catch (error: SearchException) {
             if (error.kind == SearchException.Kind.UNAUTHORIZED) throw CredentialFailure(error)
             throw error

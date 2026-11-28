@@ -57,7 +57,8 @@ import okio.BufferedSource
 
 /**
  * Brave Search backend: Answers over `POST /res/v1/chat/completions` (SSE) and web/news search over
- * `GET /res/v1/{web,news}/search`, all against [baseUrl] with the key of the current Brave session.
+ * `GET /res/v1/{web,news}/search`, all against [baseUrl] with the key of the Brave session, active or
+ * not, so a running answer keeps Brave when the user switches provider.
  *
  * A key whose plan refuses Answers is remembered in [answersRefused], so later questions from that key
  * go straight to web search. A 422 with `SUBSCRIPTION_TOKEN_INVALID` is retried once, and only when a
@@ -329,9 +330,9 @@ class BraveBackend(
         }
     }
 
-    /** The current Brave key; after a rejection of [rejected], the key to retry with. */
+    /** The Brave key; after a rejection of [rejected], the key to retry with. */
     private suspend fun apiKey(rejected: String? = null): String =
-        when (val credential = if (rejected == null) auth.credential() else auth.credential(Credential.ApiKey(Provider.BRAVE, rejected))) {
+        when (val credential = if (rejected == null) auth.credential(Provider.BRAVE) else auth.credential(Credential.ApiKey(Provider.BRAVE, rejected))) {
             is Credential.ApiKey ->
                 if (credential.provider == Provider.BRAVE) credential.key else throw missingKeyFailure()
             is Credential.Bearer -> throw missingKeyFailure()

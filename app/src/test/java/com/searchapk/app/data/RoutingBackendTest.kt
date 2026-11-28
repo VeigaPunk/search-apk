@@ -31,9 +31,12 @@ class RoutingBackendTest {
         override val state: StateFlow<AuthState> = MutableStateFlow(AuthState.SignedOut)
         override suspend fun signInWithAccount(provider: Provider, activity: Activity): Session.Account = error("unused")
         override suspend fun signInWithApiKey(provider: Provider, key: String): Session.ApiKey = error("unused")
+        override suspend fun switchTo(provider: Provider) = Unit
+        override suspend fun signOut(provider: Provider) = Unit
         override suspend fun signOut() = Unit
         override suspend fun credential(forceRefresh: Boolean): Credential =
             credential ?: throw SearchException(SearchException.Kind.UNAUTHORIZED, "Signed out")
+        override suspend fun credential(provider: Provider, forceRefresh: Boolean): Credential = error("routing asks for the active credential")
     }
 
     private class FakeBackend(private val name: String) : SearchBackend {

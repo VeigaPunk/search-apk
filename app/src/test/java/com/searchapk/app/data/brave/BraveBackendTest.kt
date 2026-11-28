@@ -736,7 +736,14 @@ class BraveBackendTest {
         override suspend fun signInWithApiKey(provider: Provider, key: String): Session.ApiKey =
             error("unused")
 
+        override suspend fun switchTo(provider: Provider) = Unit
+
+        override suspend fun signOut(provider: Provider) = Unit
+
         override suspend fun signOut() = Unit
+
+        /** [current] stands for Brave's credential, of whatever shape a test puts there. */
+        override suspend fun credential(provider: Provider, forceRefresh: Boolean): Credential = credential(forceRefresh)
 
         override suspend fun credential(forceRefresh: Boolean): Credential {
             calls += forceRefresh
