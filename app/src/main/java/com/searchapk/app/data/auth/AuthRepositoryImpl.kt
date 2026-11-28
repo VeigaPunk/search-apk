@@ -89,8 +89,10 @@ class AuthRepositoryImpl internal constructor(
     private val redirectLock = Any()
 
     /**
-     * Guarded by [redirectLock]: the sign-in whose progress [redirectState] shows, the only one that
-     * may publish what follows it; null when it shows no progress.
+     * Guarded by [redirectLock]: the stored request (a [PendingAuthorization] or
+     * [PendingDeviceAuthorization]) of the sign-in whose progress [redirectState] shows, the only one
+     * that may publish what follows it; null when it shows no progress. Each request is unique by its
+     * `state` or device code, so a newer request never takes an older one's place here.
      */
     private var redirectOwner: Any? = null
 
@@ -435,11 +437,10 @@ class AuthRepositoryImpl internal constructor(
      * approval counts; anything else drops it without a word.
      */
     private suspend fun checkLeftOver(pending: PendingDeviceAuthorization) {
-        val owner = Any()
         try {
             val config = oauthConfigs[pending.provider] ?: return
             if (pending.expiresAt <= clock()) return
-            startRedirect(owner, pending.provider, onlyIfIdle = true)
+            startRedirect(pending, pending.provider, onlyIfIdle = true)
             repeat(LEFT_OVER_POLLS) { index ->
                 if (index > 0) delay(pending.intervalMs)
                 val answer = pollDevice(config, pending)
@@ -452,7 +453,7 @@ class AuthRepositoryImpl internal constructor(
             // Refused, expired, replaced or unsaved: nothing to show.
         } finally {
             withContext(NonCancellable) { dropDevice(pending) }
-            publishRedirect(owner, RedirectState.Idle)
+            publishRedirect(pending, RedirectState.Idle)
         }
     }
 
@@ -486,8 +487,8 @@ class AuthRepositoryImpl internal constructor(
         val params = RedirectParams.parse(uri) ?: return
         scope.launch {
             restored.join()
-            // This exchange: once it shows its progress, the owner of what is shown.
-            val exchange = Any()
+            // The stored request this exchange answers, once it shows its progress.
+            var shown: PendingAuthorization? = null
             var waiting: Attempt? = null
             var provider: Provider? = null
             val outcome = try {
@@ -498,7 +499,10 @@ class AuthRepositoryImpl internal constructor(
                     provider = request.provider
                     val owner = attempt.get()?.takeIf { it.redirectState == request.state }
                     waiting = owner?.takeIf { !it.result.isCompleted }
-                    if (waiting == null) startRedirect(exchange, request.provider)
+                    if (waiting == null) {
+                        shown = request
+                        startRedirect(request, request.provider)
+                    }
                     waiting?.redirected?.complete(Unit)
                     request to (owner?.ticket ?: restoredTicket(request.provider))
                 }
@@ -519,30 +523,33 @@ class AuthRepositoryImpl internal constructor(
                 return@launch
             }
             // A failed attempt shows even while the provider's earlier session is kept; a cancelled one does not.
-            publishRedirect(
-                exchange,
-                outcome.exceptionOrNull()
-                    ?.takeUnless { it is SearchException && it.kind == SearchException.Kind.CANCELLED }
-                    ?.let { RedirectState.Failed(it.message ?: "Sign-in failed. Try again.", provider) }
-                    ?: RedirectState.Idle,
-            )
+            shown?.let { request ->
+                publishRedirect(
+                    request,
+                    outcome.exceptionOrNull()
+                        ?.takeUnless { it is SearchException && it.kind == SearchException.Kind.CANCELLED }
+                        ?.let { RedirectState.Failed(it.message ?: "Sign-in failed. Try again.", provider) }
+                        ?: RedirectState.Idle,
+                )
+            }
         }
     }
 
-    /** Shows the progress of [owner], a sign-in to [provider], which takes over what is shown; with [onlyIfIdle] only when nothing is. */
-    private fun startRedirect(owner: Any, provider: Provider, onlyIfIdle: Boolean = false) = synchronized(redirectLock) {
+    /** Shows the progress of the sign-in finishing [request], which takes over what is shown; with [onlyIfIdle] only when nothing is. */
+    private fun startRedirect(request: Any, provider: Provider, onlyIfIdle: Boolean = false) = synchronized(redirectLock) {
         if (!onlyIfIdle || _redirect.value == RedirectState.Idle) {
-            redirectOwner = owner
-            publishRedirect(owner, RedirectState.InProgress(provider))
+            redirectOwner = request
+            publishRedirect(request, RedirectState.InProgress(provider))
         }
     }
 
     /**
-     * Shows [next], the progress or outcome of [owner], only while [owner] still owns what is shown:
-     * after a sign-out cleared it or a newer sign-in took it over, a late outcome shows nothing.
+     * Shows [next], the progress or outcome of the sign-in finishing [request], only while that
+     * request still owns what is shown: after a sign-out cleared it, a newer sign-in took it over or
+     * [update] removed the request, a late outcome shows nothing.
      */
-    private fun publishRedirect(owner: Any, next: RedirectState) = synchronized(redirectLock) {
-        if (redirectOwner === owner) {
+    private fun publishRedirect(request: Any, next: RedirectState) = synchronized(redirectLock) {
+        if (redirectOwner == request) {
             _redirect.value = next
             if (next !is RedirectState.InProgress) redirectOwner = null
         }
@@ -786,9 +793,21 @@ class AuthRepositoryImpl internal constructor(
     /**
      * Persists `transform(record)` and then publishes it in memory and in [state]. Once the save has
      * started, a cancelled caller no longer stops either: memory and [state] always match the store.
+     *
+     * A stored sign-in request this removes (replaced by a key or by another sign-in's request, or
+     * signed out) stops owning what [redirectState] shows, so the sign-in still finishing it after a
+     * restart shows no late outcome. A sign-in finishing its own request saves through [saveLocked]
+     * instead and shows its outcome itself.
      */
     private suspend fun update(signedIn: SignInTicket? = null, transform: (AuthRecord) -> AuthRecord): AuthRecord =
-        writeLock.withLock { saveLocked(transform(record), signedIn) }
+        writeLock.withLock {
+            val before = record
+            saveLocked(transform(before), signedIn).also { after ->
+                for (request in listOfNotNull(before.pending, before.device)) {
+                    if (request != after.pending && request != after.device) publishRedirect(request, RedirectState.Idle)
+                }
+            }
+        }
 
     /**
      * Called only under [writeLock], so [state] follows the saves in their order. [signedIn] is the

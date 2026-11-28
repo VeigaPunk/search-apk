@@ -13,6 +13,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -461,5 +462,95 @@ class AuthRepositoryConcurrencyTest {
         assertEquals(setOf(Provider.PARALLEL, Provider.BRAVE), store.record.sessions.keys)
         assertEquals("the stored sign-in must report success", null, outcome.exceptionOrNull())
         assertEquals(Provider.PARALLEL, outcome.getOrThrow().provider)
+    }
+
+    /** What a process killed while Exa's page was open leaves: a request no sign-in call waits for. */
+    private fun restoredExaRequest() = PendingAuthorization(
+        provider = Provider.EXA,
+        redirectUri = "com.searchapk.app:/oauth2redirect",
+        state = "state-1",
+        codeVerifier = "verifier-1",
+        clientId = "mcp_test",
+        tokenEndpoint = "${exa.issuer}/oauth/token",
+        revocationEndpoint = null,
+        createdAt = now,
+    )
+
+    /** Exa refuses the code `code-1` once the test lets it answer; any other code is exchanged. */
+    private fun holdRefusalOfTheRestoredCode(exchanging: CompletableDeferred<Unit>, release: CountDownLatch) {
+        exa.token = { request ->
+            if (request.form()["code"] == "code-1") {
+                exchanging.complete(Unit)
+                check(release.await(5, TimeUnit.SECONDS))
+                oauthError("invalid_grant", "old refusal")
+            } else {
+                jsonResponse(200, tokenJson("access-1", "refresh-1"))
+            }
+        }
+    }
+
+    @Test
+    fun aRestartedExchangeShowsNothingForARequestAKeyReplaced() = runBlocking {
+        val store = InMemoryAuthStore(AuthRecord(pending = restoredExaRequest()))
+        val exchanging = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        holdRefusalOfTheRestoredCode(exchanging, release)
+        val auth = repo(store)
+        auth.state.first { it !is AuthState.Loading }
+
+        val finishing = try {
+            auth.handleRedirect("com.searchapk.app:/oauth2redirect?code=code-1&state=state-1")
+            withTimeout(5_000) { exchanging.await() }
+            assertEquals(RedirectState.InProgress(Provider.EXA), auth.redirectState.value)
+            val running = scope.coroutineContext.job.children.toList()
+
+            auth.signInWithApiKey(Provider.EXA, exaKey)
+            assertNull("the key replaced the restored request", store.record.pending)
+            running
+        } finally {
+            release.countDown()
+        }
+        finishing.joinAll()
+
+        assertEquals("the replaced request must not show its late failure", RedirectState.Idle, auth.redirectState.value)
+        assertEquals(Credential.ApiKey(Provider.EXA, exaKey), auth.credential())
+    }
+
+    @Test
+    fun aRestartedExchangeShowsNothingForARequestAnotherSignInReplaced() = runBlocking {
+        val store = InMemoryAuthStore(AuthRecord(pending = restoredExaRequest()))
+        val exchanging = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        holdRefusalOfTheRestoredCode(exchanging, release)
+        val auth = repo(store)
+        auth.state.first { it !is AuthState.Loading }
+        val browser = FakeBrowser()
+
+        var signIn: Deferred<Result<Session.Account>>? = null
+        try {
+            val (finishing, state) = try {
+                auth.handleRedirect("com.searchapk.app:/oauth2redirect?code=code-1&state=state-1")
+                withTimeout(5_000) { exchanging.await() }
+                val running = scope.coroutineContext.job.children.toList()
+
+                // The user starts over: the new sign-in's request replaces the restored one.
+                signIn = async { runCatching { auth.authorize(Provider.EXA, browser) } }
+                val state = browser.opened.await().toHttpUrl().queryParameter("state")
+                assertEquals(state, store.record.pending?.state)
+                running to state
+            } finally {
+                release.countDown()
+            }
+            finishing.joinAll()
+
+            assertEquals("the replaced request must not show its late failure", RedirectState.Idle, auth.redirectState.value)
+
+            // The new sign-in is unaffected.
+            auth.handleRedirect("com.searchapk.app:/oauth2redirect?code=code-2&state=$state")
+            val session = withTimeout(5_000) { checkNotNull(signIn).await() }.getOrThrow()
+            assertEquals(AuthState.SignedIn(session), auth.state.value)
+        } finally {
+            signIn?.cancel()
+        }
     }
 }
