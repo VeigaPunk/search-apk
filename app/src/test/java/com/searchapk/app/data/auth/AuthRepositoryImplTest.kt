@@ -693,6 +693,53 @@ class AuthRepositoryImplTest {
     }
 
     @Test
+    fun aKeySignInEndsTheRedirectSignInWaitingForThePage() = runTest {
+        val repo = repo()
+        val browser = FakeBrowser()
+        val signIn = async { runCatching { repo.authorize(Provider.EXA, browser) } }
+        try {
+            browser.opened.await()
+            // One sign-in at a time: the key replaces the stored request, so no redirect can finish it.
+            repo.signInWithApiKey(Provider.BRAVE, braveKey)
+            testScheduler.runCurrent()
+            assertTrue("the waiting sign-in ends when a key replaces its request", signIn.isCompleted)
+        } finally {
+            signIn.cancel()
+        }
+
+        assertEquals(SearchException.Kind.CANCELLED, (signIn.await().exceptionOrNull() as SearchException).kind)
+        assertNull(store.record.pending)
+        assertEquals(AuthState.SignedIn(braveSession), repo.state.value)
+    }
+
+    @Test
+    fun aKeySignInEndsTheDeviceSignInWaitingForApproval() = runTest {
+        parallel.deviceExpiresIn = 86_400
+        devicePolls({ pendingAnswer() })
+        val repo = repo()
+        val browser = FakeBrowser()
+        val signIn = async { runCatching { repo.authorize(Provider.PARALLEL, browser) } }
+        try {
+            browser.opened.await()
+            assertNotNull(repo.deviceSignIn.value)
+
+            repo.signInWithApiKey(Provider.BRAVE, braveKey)
+            testScheduler.runCurrent()
+            assertTrue("the waiting sign-in ends when a key replaces its request", signIn.isCompleted)
+        } finally {
+            signIn.cancel()
+        }
+
+        assertEquals(SearchException.Kind.CANCELLED, (signIn.await().exceptionOrNull() as SearchException).kind)
+        assertNull("the code is no longer shown", repo.deviceSignIn.value)
+        assertNull(store.record.device)
+        assertEquals(AuthState.SignedIn(braveSession), repo.state.value)
+        val polls = pollTimes.size
+        testScheduler.advanceTimeBy(60_000)
+        assertEquals("polling stops", polls, pollTimes.size)
+    }
+
+    @Test
     fun aRedirectDoesNotAnswerADeviceSignIn() = runTest {
         devicePolls({ approvedAnswer() })
         val repo = repo()

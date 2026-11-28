@@ -141,12 +141,17 @@ class AuthRepositoryImpl internal constructor(
         restored.join()
         keys.validate(provider, trimmed)
         var replaced: StoredTokens? = null
+        var superseded: Attempt? = null
         update(signedIn = ticket) {
             // Signed out of this provider while its key was being checked: the sign-out stands.
             if (!ticket.isValid) throw cancelled()
             replaced = it.sessions[provider]?.tokens
+            superseded = attempt.get()
+            // One sign-in at a time: the key replaces any account sign-in's stored request.
             it.signedIn(StoredSession(apiKey = StoredApiKey(provider, trimmed))).copy(pending = null, device = null)
         }
+        // Stored: the account sign-in whose request it replaced ends as cancelled and cleans up after itself.
+        superseded?.result?.completeExceptionally(cancelled())
         revoke(replaced)
         return Session.ApiKey(provider, keyPreview(trimmed))
     }
