@@ -364,6 +364,36 @@ class AuthRepositoryImplTest {
         assertEquals(AuthState.SignedOut, restarted.state.value)
     }
 
+    @Test
+    fun aFailedSignInAgainAfterProcessDeathShowsWhileTheEarlierSessionIsKept() = runTest {
+        store.record = signedIn(expiresAt = now + 3_600_000)
+        val (restarted, state) = restartDuringSignIn()
+
+        restarted.handleRedirect(redirect("error=access_denied&state=$state"))
+
+        assertEquals(
+            "the failed attempt shows",
+            RedirectState.Failed("Access to your Exa account wasn't granted.", Provider.EXA),
+            restarted.redirectState.value,
+        )
+        assertEquals(AuthState.SignedIn(exaAccount), restarted.state.value)
+    }
+
+    @Test
+    fun signingOutClearsOnlyThatProvidersSignInFailure() = runTest {
+        store.record = AuthRecord(sessions = mapOf(Provider.BRAVE to keySession(Provider.BRAVE, braveKey)), active = Provider.BRAVE)
+        val (restarted, state) = restartDuringSignIn()
+        restarted.handleRedirect(redirect("error=access_denied&state=$state"))
+        val failed = RedirectState.Failed("Access to your Exa account wasn't granted.", Provider.EXA)
+        assertEquals(failed, restarted.redirectState.value)
+
+        restarted.signOut(Provider.BRAVE)
+        assertEquals("another provider's sign-out keeps the failure", failed, restarted.redirectState.value)
+
+        restarted.signOut(Provider.EXA)
+        assertEquals(RedirectState.Idle, restarted.redirectState.value)
+    }
+
     // --- Parallel account sign-in (device authorization grant) ---------------------------
 
     /** Virtual time (ms since the test started) of every device token request. */

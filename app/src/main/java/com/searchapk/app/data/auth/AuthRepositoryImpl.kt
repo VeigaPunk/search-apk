@@ -502,8 +502,8 @@ class AuthRepositoryImpl internal constructor(
                 waiting?.result?.completeWith(outcome)
                 return@launch
             }
+            // A failed attempt shows even while the provider's earlier session is kept; a cancelled one does not.
             _redirect.value = outcome.exceptionOrNull()
-                ?.takeIf { provider.let { it == null || it !in record.sessions } }
                 ?.takeUnless { it is SearchException && it.kind == SearchException.Kind.CANCELLED }
                 ?.let { RedirectState.Failed(it.message ?: "Sign-in failed. Try again.", provider) }
                 ?: RedirectState.Idle
@@ -536,7 +536,15 @@ class AuthRepositoryImpl internal constructor(
                 device = current.device?.takeUnless { it.provider == provider },
             )
         }
-        _redirect.value = RedirectState.Idle
+        // Only this provider's sign-in progress or failure goes; another provider's stays on screen.
+        _redirect.update { shown ->
+            val owner = when (shown) {
+                is RedirectState.InProgress -> shown.provider
+                is RedirectState.Failed -> shown.provider
+                RedirectState.Idle -> null
+            }
+            if (owner == provider) RedirectState.Idle else shown
+        }
         revoke(tokens)
     }
 
