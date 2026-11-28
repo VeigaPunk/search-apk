@@ -392,6 +392,66 @@ class BraveBackendTest {
     }
 
     @Test
+    fun digestOfAFirstQuestionSearchesTheQuestionAlone() = runTest {
+        val words = (1..60).joinToString(" ") { "word$it" }
+
+        val (q, _) = digest(askRequest(query = "  $words\n"))
+
+        assertEquals((1..50).joinToString(" ") { "word$it" }, q)
+    }
+
+    @Test
+    fun digestOfAFollowUpSearchesWithTheEarlierQuestionsButNoAnswer() = runTest {
+        val history = listOf(
+            turn(1, "How does photosynthesis convert light into chemical energy?", "LEGACY-ANSWER", provider = null),
+            turn(2, "Which plants do it best?", "EXA-ANSWER cacti", Provider.EXA),
+            turn(3, "  which plants  do it best? ", "BRAVE-ANSWER chlorophyll [1]"),
+        )
+
+        val (q, _) = digest(askRequest(query = "How efficient is it?", history = history))
+
+        // A repeated question is sent once, where it was last asked.
+        assertEquals(
+            "How does photosynthesis convert light into chemical energy? which plants do it best? How efficient is it?",
+            q,
+        )
+        assertFalse(q, q!!.contains("ANSWER"))
+    }
+
+    @Test
+    fun digestOfALongThreadDropsTheOldestQuestionsFirstAndKeepsTheNewOneWhole() = runTest {
+        fun question(tag: String, words: Int) = (1..words).joinToString(" ") { "$tag$it" } + "?"
+        val byWords = question("new", 20)
+        val history = (1..5).map { turn(it, question("old$it-", 15), "answer $it") }
+
+        val (wordLimited, _) = digest(askRequest(query = byWords, history = history))
+
+        // 15 + 15 + 20 words fill Brave's 50; the question before those would not fit.
+        assertEquals("${question("old4-", 15)} ${question("old5-", 15)} $byWords", wordLimited)
+
+        val byLength = (1..30).joinToString(" ") { "longword%02d".format(it) }
+        val longHistory = listOf(
+            turn(1, "Short one?", "answer 1"),
+            turn(2, (1..8).joinToString(" ") { "earlier%02d".format(it) }, "answer 2"),
+        )
+
+        val (lengthLimited, _) = digest(askRequest(query = byLength, history = longHistory))
+
+        // 329 + 1 + 79 characters would pass Brave's 400; the older, shorter question must not jump the queue.
+        assertEquals(byLength, lengthLimited)
+
+        val tooLong = (1..60).joinToString(" ") { "word$it" }
+
+        val (truncated, _) = digest(askRequest(query = tooLong, history = longHistory))
+
+        assertEquals((1..50).joinToString(" ") { "word$it" }, truncated)
+        for (q in listOf(wordLimited, lengthLimited, truncated)) {
+            assertTrue(q!!.length <= 400)
+            assertTrue(q.split(' ').size <= 50)
+        }
+    }
+
+    @Test
     fun answers401WithPlanRefusalReturnsWebDigestWithoutRefreshingKey() = runTest {
         server.enqueue(errorResponse(401, """{"error":{"status":401,"code":"OPTION_NOT_IN_PLAN"}}"""))
         server.enqueue(jsonResponse(webSearchBody))
@@ -705,6 +765,17 @@ class BraveBackendTest {
         answer = answer,
         provider = provider,
     )
+
+    /** Asks [request] with a key whose plan refuses Answers; returns the web search's `q` and the digest text. */
+    private suspend fun digest(request: AskRequest, body: String = webSearchBody): Pair<String?, String> {
+        server.enqueue(errorResponse(400, planRefusalBody))
+        server.enqueue(jsonResponse(body))
+        val events = backend().ask(request).toList()
+        assertEquals("/res/v1/chat/completions", server.takeRequest().url.encodedPath)
+        val web = server.takeRequest()
+        assertEquals("/res/v1/web/search", web.url.encodedPath)
+        return web.url.queryParameter("q") to events.filterIsInstance<AnswerEvent.TextDelta>().joinToString("") { it.text }
+    }
 
     private fun sseData(vararg payloads: String): String = buildString {
         for (payload in payloads) append("data: ").append(payload).append("\n\n")

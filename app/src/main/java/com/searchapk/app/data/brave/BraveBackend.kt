@@ -232,7 +232,7 @@ class BraveBackend(
     /** Web search used when the key's plan does not include Answers. */
     private suspend fun ProducerScope<AnswerEvent>.searchFallback(key: String, request: AskRequest) {
         val url = (baseUrl.trimEnd('/') + WEB_SEARCH_PATH).toHttpUrl().newBuilder()
-            .addQueryParameter("q", searchQuery(request.query))
+            .addQueryParameter("q", fallbackQuery(request))
             .addQueryParameter("count", FALLBACK_RESULTS.toString())
             .addQueryParameter("text_decorations", "false")
             .addQueryParameter("result_filter", "web")
@@ -529,10 +529,38 @@ class BraveBackend(
         }
     }
 
-    private fun searchQuery(query: String): String {
-        val words = query.trim().split(WHITESPACE).filter { it.isNotEmpty() }.take(MAX_QUERY_WORDS)
-        return words.joinToString(" ").take(MAX_SEARCH_QUERY_LENGTH)
+    private fun searchQuery(query: String): String = queryWords(query).joinToString(" ").take(MAX_SEARCH_QUERY_LENGTH)
+
+    /**
+     * `q` of the web-search fallback. A first question is sent as [searchQuery] makes it. A follow-up
+     * is preceded by the thread's earlier questions (the last [MAX_HISTORY_TURNS], as on the Answers
+     * path), which a keyword search needs to resolve "it" and the like. Within Brave's limits the most
+     * recent are kept first and older ones drop out before the new question loses a word. Only the
+     * questions are sent, never an answer, whichever provider gave it.
+     */
+    private fun fallbackQuery(request: AskRequest): String {
+        val question = searchQuery(request.query)
+        var words = queryWords(question).size
+        var length = question.length
+        val earlier = ArrayDeque<String>()
+        for (turn in request.history.takeLast(MAX_HISTORY_TURNS).asReversed()) {
+            val previous = searchQuery(turn.query)
+            if (previous.isEmpty() || previous.equals(question, ignoreCase = true) ||
+                earlier.any { it.equals(previous, ignoreCase = true) }
+            ) {
+                continue
+            }
+            val previousWords = queryWords(previous).size
+            if (words + previousWords > MAX_QUERY_WORDS || length + 1 + previous.length > MAX_SEARCH_QUERY_LENGTH) break
+            earlier.addFirst(previous)
+            words += previousWords
+            length += 1 + previous.length
+        }
+        return (earlier + question).filter { it.isNotEmpty() }.joinToString(" ")
     }
+
+    private fun queryWords(text: String): List<String> =
+        text.trim().split(WHITESPACE).filter { it.isNotEmpty() }.take(MAX_QUERY_WORDS)
 
     private fun topicQuery(topic: DiscoverTopic): String = when (topic) {
         DiscoverTopic.TOP -> "world news"
