@@ -53,8 +53,9 @@ import kotlinx.serialization.json.jsonObject
  * Writes are coalesced: [upsert] updates memory at once and signals a writer that saves the latest
  * snapshot, then waits [writeIntervalMs] before saving again, so a streaming answer costs a few
  * writes per second at most and the last change is always written. A failed save is retried with a
- * delay that doubles up to [WRITE_RETRY_MAX_DELAY_MS]. Each save goes to a temp file that is fsynced
- * and renamed over the real one, so a crash never leaves a half-written file.
+ * delay that doubles up to [WRITE_RETRY_MAX_DELAY_MS]; a store that could not be read is read again
+ * before each save and never overwritten unread. Each save goes to a temp file that is fsynced and
+ * renamed over the real one, so a crash never leaves a half-written file.
  *
  * Only kept turns ([AppSettings.savesHistory]) are written: a thread is stored with its kept turns
  * and left out when it has none, while memory keeps every turn for the session, including stored
@@ -194,7 +195,7 @@ class ThreadRepositoryImpl internal constructor(
 
     /**
      * Retries a failed load before a mutation. While the store stays unreadable the mutation is kept
-     * in memory only: [write] skips the file, so an existing library is never overwritten unread.
+     * in memory only: [write] reads the store again first and never overwrites it unread.
      */
     private suspend fun awaitWritable() {
         loadAttempted.await()
@@ -298,14 +299,22 @@ class ThreadRepositoryImpl internal constructor(
         oldCopiesLeft = false
     }
 
-    /** False when the save failed; the write is then signalled again so it is retried. */
+    /**
+     * False when the save failed, a store that could not be read included; the write is then
+     * signalled again so it is retried.
+     */
     private suspend fun write(): Boolean = withContext(io) {
         fileLock.withLock {
             // The writer waits for the settings; a direct flush before then leaves the write to it.
             if (!settings.loaded.value) return@withLock true
             try {
-                if (!needsReload) save()
-                if (oldCopiesLeft) deleteOldCopies()
+                try {
+                    // A store that could not be read is read again first: it is never overwritten unread.
+                    if (needsReload) load()
+                    save()
+                } finally {
+                    if (oldCopiesLeft) deleteOldCopies()
+                }
                 true
             } catch (e: IOException) {
                 // Memory stays authoritative; without a retry a finished answer could reload as stopped.

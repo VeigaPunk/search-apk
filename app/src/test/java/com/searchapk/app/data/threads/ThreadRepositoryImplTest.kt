@@ -338,7 +338,7 @@ class ThreadRepositoryImplTest {
 
         repo.upsert(added)
         repo.flush()
-        advanceUntilIdle()
+        testScheduler.advanceTimeBy(60_000) // the read is retried and still fails
         assertEquals(listOf(added), repo.threads.value)
         assertArrayEquals(original, file.readBytes())
         assertEquals(listOf(file), folder.root.listFiles()!!.toList())
@@ -358,7 +358,7 @@ class ThreadRepositoryImplTest {
         var failing = true
         val repo = repositoryWithReadFailure { failing }
         assertFalse(repo.loaded.value)
-        advanceUntilIdle()
+        testScheduler.advanceTimeBy(60_000) // the read is retried and still fails
         // Unreadable: the empty list is not "no threads".
         assertFalse(repo.loaded.value)
 
@@ -366,6 +366,27 @@ class ThreadRepositoryImplTest {
         repo.upsert(thread("added", 2, turn("a")))
         assertTrue(repo.loaded.value)
         assertEquals(listOf("added", "saved"), repo.threads.value.map { it.id })
+    }
+
+    @Test
+    fun `a store that could not be read is read again when only a setting changes, then saved under it`() = runTest {
+        storeBraveTurn()
+        val original = file.readBytes()
+        var failing = true
+        val own = StoredSettings(AppSettings(unsavedProviders = emptySet()))
+        val repo = repositoryWithReadFailure(own) { failing }
+        runCurrent()
+
+        own.settings.value = AppSettings() // Brave saving goes off; nothing in the library changes
+        testScheduler.advanceTimeBy(60_000)
+        assertArrayEquals("a store that could not be read was overwritten", original, file.readBytes())
+
+        failing = false
+        own.settings.value = AppSettings(unsavedProviders = setOf(Provider.BRAVE, Provider.PARALLEL))
+        advanceUntilIdle()
+
+        assertTrue("the store was never read again", repo.loaded.value)
+        assertEquals(mapOf("b" to listOf("l1")), storedTurnIds())
     }
 
     @Test
@@ -610,7 +631,7 @@ class ThreadRepositoryImplTest {
         repo.upsert(brave)
         ownSettings.settings.value = AppSettings(unsavedProviders = setOf(Provider.BRAVE, Provider.PARALLEL))
         repo.flush()
-        advanceUntilIdle()
+        testScheduler.advanceTimeBy(60_000) // the read is retried and still fails
         assertEquals(listOf(brave), repo.threads.value)
         assertArrayEquals(original, file.readBytes())
         assertEquals(listOf(file), folder.root.listFiles()!!.toList())
