@@ -180,7 +180,7 @@ private fun LibraryContent(
                 state.empty -> EmptyNotice(
                     icon = { Icon(Icons.Outlined.CollectionsBookmark, contentDescription = null, tint = it, modifier = Modifier.size(26.dp)) },
                     title = "Your library is empty",
-                    body = "Ask your first question on Home. Every thread is saved here so you can pick it up later.",
+                    body = "Ask your first question on Home. Threads with saved answers stay here so you can pick them up later.",
                 )
                 state.noMatches -> EmptyNotice(
                     icon = { Icon(Icons.Outlined.SearchOff, contentDescription = null, tint = it, modifier = Modifier.size(26.dp)) },
