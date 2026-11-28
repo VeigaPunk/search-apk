@@ -2,6 +2,7 @@ package com.searchapk.app.data.auth
 
 import com.searchapk.app.core.Provider
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.elementNames
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -48,19 +49,59 @@ internal data class StoredSession(
 
 /**
  * Reads an [AuthRecord] written by any version. Up to 0.4.0 the record held one session at its
- * top level (`apiKey` or `tokens`, with `profile`): it becomes the only session, and the active one.
+ * top level (`apiKey` or `tokens`, with `profile`): it becomes the only session, and the active one,
+ * unless the record also holds `sessions`, which then win.
+ *
+ * A provider this version does not know (a later version may add one) is left out wherever it
+ * appears, with its session, client or sign-in attempt, instead of making the whole record
+ * unreadable; an unknown active provider gives way as in [AuthRecord.activeProvider]. A session
+ * filed under a provider other than its own is left out too.
  */
 internal object AuthRecordSerializer : JsonTransformingSerializer<AuthRecord>(AuthRecord.serializer()) {
     private val singleSessionFields = setOf("apiKey", "tokens", "profile")
 
-    override fun transformDeserialize(element: JsonElement): JsonElement {
-        if (element !is JsonObject || singleSessionFields.none { it in element }) return element
-        val rest = element - singleSessionFields
-        val provider = listOf("apiKey", "tokens").firstNotNullOfOrNull { (element[it] as? JsonObject)?.get("provider") as? JsonPrimitive }
+    /** The provider names this version reads. */
+    private val knownProviders: Set<String> = Provider.serializer().descriptor.elementNames.toSet()
+
+    override fun transformDeserialize(element: JsonElement): JsonElement =
+        if (element is JsonObject) knownOnly(withSessions(element)) else element
+
+    /** [record] with a 0.4.0 top-level session moved into `sessions`. */
+    private fun withSessions(record: JsonObject): JsonObject {
+        if (singleSessionFields.none { it in record }) return record
+        val rest = record - singleSessionFields
+        if ((record["sessions"] as? JsonObject)?.isNotEmpty() == true) return JsonObject(rest)
+        val provider = listOf("apiKey", "tokens").firstNotNullOfOrNull { (record[it] as? JsonObject)?.get("provider") as? JsonPrimitive }
             ?: return JsonObject(rest)
-        val session = JsonObject(element.filterKeys { it in singleSessionFields })
+        val session = JsonObject(record.filterKeys { it in singleSessionFields })
         return JsonObject(rest + mapOf("sessions" to JsonObject(mapOf(provider.content to session)), "active" to provider))
     }
+
+    /** [record] without whatever names a provider this version does not know, or a session under another provider. */
+    private fun knownOnly(record: JsonObject): JsonObject = JsonObject(
+        record.filter { (name, value) ->
+            when (name) {
+                "active" -> value.providerName() in knownProviders
+                "pending", "device" -> (value as? JsonObject)?.get("provider").providerName() in knownProviders
+                else -> true
+            }
+        }.mapValues { (name, value) ->
+            when (name) {
+                "sessions" -> value.filterEntries { provider, session -> provider in knownProviders && session.providers() == setOf(provider) }
+                "clients" -> value.filterEntries { provider, _ -> provider in knownProviders }
+                else -> value
+            }
+        },
+    )
+
+    /** The providers a stored session's key and tokens name. */
+    private fun JsonElement.providers(): Set<String?> =
+        listOf("apiKey", "tokens").mapNotNull { (this as? JsonObject)?.get(it) as? JsonObject }.map { it["provider"].providerName() }.toSet()
+
+    private fun JsonElement?.providerName(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+    private fun JsonElement.filterEntries(keep: (String, JsonElement) -> Boolean): JsonElement =
+        if (this is JsonObject) JsonObject(filter { (key, value) -> keep(key, value) }) else this
 }
 
 /** A key the user pasted, already validated against [provider]'s API. */
