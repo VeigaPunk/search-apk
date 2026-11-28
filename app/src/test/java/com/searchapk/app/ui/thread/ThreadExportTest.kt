@@ -205,6 +205,19 @@ class ThreadExportTest {
         )
     }
 
+    @Test
+    fun `share thread uses the kept answers and is off when none is kept`() {
+        val mixed = fixture.copy(turns = fixture.turns + braveTurn("3", "Brave says hello."))
+        val shared = exportedThread(mixed, AppSettings()).shareableText()
+
+        assertEquals(fixture.shareableText(), shared)
+        assertFalse("Brave says hello." in shared)
+        assertNull(shareDisabledReason(mixed, AppSettings()))
+
+        val braveOnly = fixture.copy(turns = listOf(braveTurn("1", "One.")))
+        assertEquals("Answers from Brave Search are not kept, so there is nothing to share.", shareDisabledReason(braveOnly, AppSettings()))
+    }
+
     private companion object {
         val sources = listOf(
             Source(url = "https://example.com/1", title = "First study"),

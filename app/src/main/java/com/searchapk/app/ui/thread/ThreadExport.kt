@@ -28,6 +28,13 @@ internal fun exportLeftOutNote(thread: SearchThread, settings: AppSettings): Str
     return if (notKept.size == 1) "1 answer from $from is not included." else "${notKept.size} answers from $from are not included."
 }
 
+/** Why Share thread is off when the thread has turns but none of them is kept. */
+internal fun shareDisabledReason(thread: SearchThread, settings: AppSettings): String? {
+    val notKept = thread.turnsNotKept(settings)
+    if (notKept.isEmpty() || notKept.size < thread.turns.size) return null
+    return "Answers from ${providerNames(notKept.mapNotNull { it.provider })} are not kept, so there is nothing to share."
+}
+
 /** Export formats share one deterministic, title-derived safe filename. */
 internal fun exportFileName(thread: SearchThread, extension: String): String {
     val name = thread.title.trim()

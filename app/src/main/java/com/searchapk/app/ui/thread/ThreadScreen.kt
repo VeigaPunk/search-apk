@@ -99,7 +99,10 @@ fun ThreadScreen(container: AppContainer, threadId: String, onBack: () -> Unit, 
             },
             onShare = { turn -> shareText(context, subject = turn.query, text = turn.shareableText()) },
             onShareThread = {
-                lastShown.thread?.let { thread -> shareText(context, subject = thread.title, text = thread.shareableText()) }
+                lastShown.thread?.let { thread ->
+                    val shared = exportedThread(thread, container.settings.settings.value)
+                    shareText(context, subject = shared.title, text = shared.shareableText())
+                }
             },
             onDelete = {
                 deleting = true

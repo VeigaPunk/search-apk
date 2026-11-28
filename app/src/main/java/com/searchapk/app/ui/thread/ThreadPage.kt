@@ -191,9 +191,10 @@ internal fun ThreadPage(
     val lastTurn = thread.turns.lastOrNull()
     val busy = thread.turns.any { it.status == TurnStatus.STREAMING }
     val notice = followUpNotice(thread, activeProvider)
-    // Exports carry only kept turns; with none, Export is off and says why.
+    // Sharing and exporting follow the same retention rule; each says why it has no kept content.
     val exported = remember(thread, settings) { exportedThread(thread, settings) }
     val exportNote = exportDisabledReason(thread, settings)
+    val shareNote = shareDisabledReason(thread, settings)
 
     val lastMode = lastTurn?.mode ?: SearchMode.SEARCH
     val lastFocus = lastTurn?.focus ?: Focus.WEB
@@ -331,7 +332,8 @@ internal fun ThreadPage(
                 showTitle = showTitle,
                 showDivider = listState.canScrollBackward,
                 onBack = callbacks.onBack,
-                onShareThread = callbacks.onShareThread,
+                onShareThread = if (exported.turns.isEmpty()) null else callbacks.onShareThread,
+                shareNote = shareNote,
                 onDelete = { confirmDelete = true },
                 onExport = if (busy || exporting || exported.turns.isEmpty()) null else ({ showExport = true }),
                 exportNote = exportNote,
@@ -535,7 +537,9 @@ private fun ThreadTopBar(
     /** Why Export is off when it is not the usual reason (an answer still running); shown under it. */
     exportNote: String?,
     onBack: () -> Unit,
-    onShareThread: () -> Unit,
+    onShareThread: (() -> Unit)?,
+    /** Why Share thread is off, shown under its disabled item; null when it can share. */
+    shareNote: String?,
     onDelete: () -> Unit,
 ) {
     val colors = AppTheme.colors
@@ -566,11 +570,19 @@ private fun ThreadTopBar(
                     shape = MaterialTheme.shapes.medium,
                 ) {
                     DropdownMenuItem(
-                        text = { Text("Share thread", color = colors.textPrimary) },
+                        text = {
+                            Column(Modifier.padding(vertical = if (shareNote == null) 0.dp else 8.dp)) {
+                                Text("Share thread", color = if (onShareThread == null) colors.textMuted else colors.textPrimary)
+                                if (shareNote != null) {
+                                    Text(shareNote, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                                }
+                            }
+                        },
+                        enabled = onShareThread != null,
                         leadingIcon = { Icon(Icons.Outlined.IosShare, contentDescription = null, tint = colors.textMuted) },
                         onClick = {
                             menuOpen = false
-                            onShareThread()
+                            onShareThread?.invoke()
                         },
                     )
                     DropdownMenuItem(
