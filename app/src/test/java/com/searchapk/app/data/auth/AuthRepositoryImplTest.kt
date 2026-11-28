@@ -297,6 +297,38 @@ class AuthRepositoryImplTest {
         assertEquals(AuthState.SignedOut, repo.state.value)
     }
 
+    @Test
+    fun signingOutEndsTheRedirectSignInWaitingForThePage() = runTest {
+        store.record = exaAccountAndBraveKey(active = Provider.EXA)
+        val repo = repo()
+        val browser = FakeBrowser()
+        val signIn = async { runCatching { repo.authorize(Provider.EXA, browser) } }
+        try {
+            val state = browser.opened.await().toHttpUrl().queryParameter("state")
+            // Another provider's sign-out leaves the sign-in waiting.
+            repo.signOut(Provider.BRAVE)
+            testScheduler.runCurrent()
+            assertFalse(signIn.isCompleted)
+            assertEquals(state, store.record.pending?.state)
+
+            repo.signOut(Provider.EXA)
+            testScheduler.runCurrent()
+            assertTrue("the waiting sign-in ends when its provider is signed out", signIn.isCompleted)
+        } finally {
+            signIn.cancel()
+        }
+
+        assertEquals(SearchException.Kind.CANCELLED, (signIn.await().exceptionOrNull() as SearchException).kind)
+        assertNull(store.record.pending)
+        assertEquals(AuthState.SignedOut, repo.state.value)
+
+        // A sign-in begun after the sign-out completes as usual.
+        val again = FakeBrowser()
+        val signInAgain = async { repo.authorize(Provider.EXA, again) }
+        repo.handleRedirect(redirect("code=code-2&state=${again.opened.await().toHttpUrl().queryParameter("state")}"))
+        assertEquals(AuthState.SignedIn(signInAgain.await()), repo.state.value)
+    }
+
     private suspend fun TestScope.restartDuringSignIn(): Pair<AuthRepositoryImpl, String?> {
         val beforeDeath = repo()
         val browser = FakeBrowser()
@@ -596,6 +628,38 @@ class AuthRepositoryImplTest {
         val replacedPolls = parallel.requestsTo("/getKeys/token").count { it.form()["device_code"] == "dc-1" }
         testScheduler.advanceTimeBy(60_000)
         assertEquals(replacedPolls, parallel.requestsTo("/getKeys/token").count { it.form()["device_code"] == "dc-1" })
+    }
+
+    @Test
+    fun signingOutEndsTheDeviceSignInWaitingForApproval() = runTest {
+        store.record = parallelSignedIn().let { it.copy(sessions = it.sessions + (Provider.BRAVE to keySession(Provider.BRAVE, braveKey))) }
+        parallel.deviceExpiresIn = 86_400
+        devicePolls({ pendingAnswer() })
+        val repo = repo()
+        val browser = FakeBrowser()
+        val signIn = async { runCatching { repo.authorize(Provider.PARALLEL, browser) } }
+        try {
+            browser.opened.await()
+            // Another provider's sign-out leaves the sign-in waiting.
+            repo.signOut(Provider.BRAVE)
+            testScheduler.runCurrent()
+            assertFalse(signIn.isCompleted)
+            assertNotNull(repo.deviceSignIn.value)
+
+            repo.signOut(Provider.PARALLEL)
+            testScheduler.runCurrent()
+            assertTrue("the waiting sign-in ends when its provider is signed out", signIn.isCompleted)
+        } finally {
+            signIn.cancel()
+        }
+
+        assertEquals(SearchException.Kind.CANCELLED, (signIn.await().exceptionOrNull() as SearchException).kind)
+        assertNull(repo.deviceSignIn.value)
+        assertNull(store.record.device)
+        assertEquals(AuthState.SignedOut, repo.state.value)
+        val polls = pollTimes.size
+        testScheduler.advanceTimeBy(60_000)
+        assertEquals(polls, pollTimes.size)
     }
 
     @Test

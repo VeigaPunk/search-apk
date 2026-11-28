@@ -11,15 +11,19 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -59,10 +63,41 @@ class AuthRepositoryConcurrencyTest {
         oauthConfigs = testOAuthConfigs(exa, parallel),
     )
 
+    private val exaKey = "exa-key-0123456789abcdef"
+    private val parallelKey = "parallel-key-0123456789"
     private val braveKey = "BSA-brave-key-0123456789"
     private val braveSession = Session.ApiKey(Provider.BRAVE, keyPreview(braveKey))
 
     private fun keySession(provider: Provider, key: String) = StoredSession(apiKey = StoredApiKey(provider, key))
+
+    private fun signedInWithKeys(vararg providers: Provider) = AuthRecord(
+        sessions = providers.associateWith {
+            keySession(it, mapOf(Provider.EXA to exaKey, Provider.PARALLEL to parallelKey, Provider.BRAVE to braveKey).getValue(it))
+        },
+        active = providers.first(),
+    )
+
+    /** Holds the first request to [path] on [http] until the test lets it through. */
+    private inner class Hold(private val path: String) {
+        private val entered = CompletableDeferred<Unit>()
+        private val release = CountDownLatch(1)
+        val http: OkHttpClient = this@AuthRepositoryConcurrencyTest.http.newBuilder().addInterceptor { chain ->
+            if (chain.request().url.encodedPath == path && entered.complete(Unit)) check(release.await(5, TimeUnit.SECONDS))
+            chain.proceed(chain.request())
+        }.build()
+
+        /** Runs [block] while the request is held, then lets it through. */
+        suspend fun whileHeld(block: suspend () -> Unit) {
+            try {
+                withTimeout(5_000) { entered.await() }
+                block()
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    private fun Result<*>.kind() = (exceptionOrNull() as? SearchException)?.kind
 
     private fun exaTokens(access: String = "access-0", refresh: String = "refresh-0") = StoredTokens(
         provider = Provider.EXA,
@@ -134,5 +169,88 @@ class AuthRepositoryConcurrencyTest {
         // The removed session's refresh token is still offered for revocation.
         withTimeout(5_000) { revoked.await() }
         assertEquals("refresh-0", exa.requestsTo("/oauth/revoke").single().form()["token"])
+    }
+
+    @Test
+    fun aSignOutBeforeTheDeviceCodeArrivesEndsThatSignIn() = runBlocking {
+        val hold = Hold("/getKeys/device/code")
+        parallel.deviceToken = { approvedAnswer() }
+        val store = InMemoryAuthStore(signedInWithKeys(Provider.PARALLEL))
+        val auth = repo(store, hold.http)
+        auth.state.first { it !is AuthState.Loading }
+        val browser = FakeBrowser()
+
+        val signIn = async { runCatching { auth.authorize(Provider.PARALLEL, browser) } }
+        hold.whileHeld { auth.signOut(Provider.PARALLEL) }
+        val outcome = signIn.await()
+
+        assertEquals("the earlier sign-in must not sign the provider back in", AuthState.SignedOut, auth.state.value)
+        assertEquals(SearchException.Kind.CANCELLED, outcome.kind())
+        assertNull(store.record.device)
+        assertNull(auth.deviceSignIn.value)
+        assertFalse(browser.opened.isCompleted)
+        assertTrue(parallel.requestsTo("/getKeys/token").isEmpty())
+
+        // A sign-in begun after the sign-out is not affected by it.
+        val again = auth.authorize(Provider.PARALLEL, FakeBrowser().apply { comeBack() })
+        assertEquals(AuthState.SignedIn(again), auth.state.value)
+    }
+
+    @Test
+    fun aSignOutWhileARedirectSignInIsPreparedEndsThatSignIn() = runBlocking {
+        val hold = Hold("/.well-known/oauth-authorization-server")
+        val store = InMemoryAuthStore(signedInWithKeys(Provider.EXA, Provider.BRAVE))
+        val auth = repo(store, hold.http)
+        auth.state.first { it !is AuthState.Loading }
+        // Were its page opened, the user would approve at once.
+        val browser = FakeBrowser { url ->
+            auth.handleRedirect("com.searchapk.app:/oauth2redirect?code=code-1&state=${url.toHttpUrl().queryParameter("state")}")
+        }
+
+        val signIn = async { runCatching { auth.authorize(Provider.EXA, browser) } }
+        hold.whileHeld { auth.signOut(Provider.EXA) }
+        val outcome = signIn.await()
+
+        assertEquals("the earlier sign-in must not sign the provider back in", AuthState.SignedIn(braveSession), auth.state.value)
+        assertEquals(SearchException.Kind.CANCELLED, outcome.kind())
+        assertFalse(browser.opened.isCompleted)
+        assertNull(store.record.pending)
+        assertTrue(exa.requestsTo("/oauth/token").isEmpty())
+    }
+
+    @Test
+    fun aSignOutWhileAKeyIsBeingCheckedKeepsThatKeyOut() = runBlocking {
+        val hold = Hold("/websets/v0/teams/me")
+        val store = InMemoryAuthStore(signedInWithKeys(Provider.EXA, Provider.BRAVE))
+        val auth = repo(store, hold.http)
+        auth.state.first { it !is AuthState.Loading }
+
+        val signIn = async { runCatching { auth.signInWithApiKey(Provider.EXA, "exa-key-newer-0123456789") } }
+        hold.whileHeld { auth.signOut(Provider.EXA) }
+        val outcome = signIn.await()
+
+        assertEquals("the key checked before the sign-out must not be stored", setOf(Provider.BRAVE), store.record.sessions.keys)
+        assertEquals(AuthState.SignedIn(braveSession), auth.state.value)
+        assertEquals(SearchException.Kind.CANCELLED, outcome.kind())
+
+        // A key entered after the sign-out is stored.
+        auth.signInWithApiKey(Provider.EXA, exaKey)
+        assertEquals(Credential.ApiKey(Provider.EXA, exaKey), auth.credential())
+    }
+
+    @Test
+    fun signingOutOfAnotherProviderLeavesASignInAlone() = runBlocking {
+        val hold = Hold("/getKeys/device/code")
+        parallel.deviceToken = { approvedAnswer() }
+        val store = InMemoryAuthStore(signedInWithKeys(Provider.BRAVE))
+        val auth = repo(store, hold.http)
+        auth.state.first { it !is AuthState.Loading }
+
+        val signIn = async { auth.authorize(Provider.PARALLEL, FakeBrowser().apply { comeBack() }) }
+        hold.whileHeld { auth.signOut(Provider.BRAVE) }
+        val session = signIn.await()
+
+        assertEquals(AuthState.SignedIn(session), auth.state.value)
+        assertEquals(setOf(Provider.PARALLEL), store.record.sessions.keys)
     }
 }

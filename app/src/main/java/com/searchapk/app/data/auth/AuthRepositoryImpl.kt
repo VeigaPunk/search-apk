@@ -10,6 +10,7 @@ import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.Session
 import java.net.URI
 import java.net.URLDecoder
+import java.util.concurrent.atomic.AtomicIntegerArray
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -109,6 +110,9 @@ class AuthRepositoryImpl internal constructor(
 
     private val attempt = AtomicReference<Attempt?>(null)
 
+    /** How often each provider (by ordinal) was signed out: a sign-in that began before the latest one stores nothing. */
+    private val signOuts = AtomicIntegerArray(Provider.entries.size)
+
     private val restored: Job = scope.launch(io) {
         // A record that cannot be read at all means starting signed out, never a crash at launch.
         record = runCatching { store.load() }.getOrElse { AuthRecord() }
@@ -124,10 +128,13 @@ class AuthRepositoryImpl internal constructor(
     override suspend fun signInWithApiKey(provider: Provider, key: String): Session.ApiKey {
         val trimmed = key.trim()
         if (trimmed.isEmpty()) throw SearchException(SearchException.Kind.UNAUTHORIZED, "Enter your ${provider.label} API key.")
+        val ticket = SignInTicket(provider)
         restored.join()
         keys.validate(provider, trimmed)
         var replaced: StoredTokens? = null
         update {
+            // Signed out of this provider while its key was being checked: the sign-out stands.
+            if (!ticket.isValid) throw cancelled()
             replaced = it.sessions[provider]?.tokens
             it.signedIn(StoredSession(apiKey = StoredApiKey(provider, trimmed))).copy(pending = null, device = null)
         }
@@ -149,16 +156,20 @@ class AuthRepositoryImpl internal constructor(
     internal suspend fun authorize(provider: Provider, browser: BrowserSession): Session.Account =
         authorize(oauthConfig(provider), browser)
 
-    private suspend fun authorize(config: OAuthConfig, browser: BrowserSession): Session.Account =
-        when (val flow = config.flow) {
-            is OAuthFlow.AuthorizationCode -> authorizeWithRedirect(config, flow, browser)
-            is OAuthFlow.DeviceCode -> authorizeWithDeviceCode(config, browser)
+    private suspend fun authorize(config: OAuthConfig, browser: BrowserSession): Session.Account {
+        // Taken before the first request, so a sign-out at any later stage ends this sign-in.
+        val ticket = SignInTicket(config.provider)
+        return when (val flow = config.flow) {
+            is OAuthFlow.AuthorizationCode -> authorizeWithRedirect(config, flow, browser, ticket)
+            is OAuthFlow.DeviceCode -> authorizeWithDeviceCode(config, browser, ticket)
         }
+    }
 
     private suspend fun authorizeWithRedirect(
         config: OAuthConfig,
         flow: OAuthFlow.AuthorizationCode,
         browser: BrowserSession,
+        ticket: SignInTicket,
     ): Session.Account {
         restored.join()
         val metadata = oauth.metadata(config)
@@ -173,7 +184,7 @@ class AuthRepositoryImpl internal constructor(
             url = oauth.authorizeUrl(config, flow, metadata, clientId, pkce.challenge, stateToken)
         }
 
-        val current = Attempt(redirectState = stateToken)
+        val current = Attempt(redirectState = stateToken, ticket)
         try {
             update {
                 startAttempt(current)
@@ -219,7 +230,11 @@ class AuthRepositoryImpl internal constructor(
      * endpoint until the user approves or refuses, the code expires, a newer attempt replaces this
      * one, or the caller is cancelled. Coming back to the app does not end the wait.
      */
-    private suspend fun authorizeWithDeviceCode(config: OAuthConfig, browser: BrowserSession): Session.Account {
+    private suspend fun authorizeWithDeviceCode(
+        config: OAuthConfig,
+        browser: BrowserSession,
+        ticket: SignInTicket,
+    ): Session.Account {
         restored.join()
         val metadata = oauth.metadata(config)
         val endpoint = checkNotNull(metadata.deviceAuthorizationEndpoint) { "metadata() sets the endpoint of the provider's flow" }
@@ -249,7 +264,7 @@ class AuthRepositoryImpl internal constructor(
         )
         val waiting = DeviceSignIn(pending.provider, pending.userCode, pending.pageUrl, pending.expiresAt)
 
-        val current = Attempt(redirectState = null)
+        val current = Attempt(redirectState = null, ticket)
         try {
             update {
                 startAttempt(current)
@@ -434,8 +449,12 @@ class AuthRepositoryImpl internal constructor(
         }
     }
 
-    /** Makes a new attempt the only one: a waiting older attempt ends as cancelled, a left-over check stops. */
+    /**
+     * Makes a new attempt the only one: a waiting older attempt ends as cancelled, a left-over check
+     * stops. Called under [writeLock]; throws CANCELLED when its provider was signed out since it began.
+     */
     private fun startAttempt(current: Attempt) {
+        if (!current.ticket.isValid) throw cancelled()
         leftOverCheck.cancel()
         attempt.getAndSet(current)?.result?.completeExceptionally(cancelled())
     }
@@ -499,10 +518,15 @@ class AuthRepositoryImpl internal constructor(
     }
 
     override suspend fun signOut(provider: Provider) {
+        // Ends every sign-in to this provider begun so far, whatever stage it is at; one begun later is unaffected.
+        signOuts.incrementAndGet(provider.ordinal)
         restored.join()
         var tokens: StoredTokens? = null
         update { current ->
             tokens = current.sessions[provider]?.tokens
+            // The sign-in waiting for this provider's page ends as cancelled and cleans up after itself.
+            attempt.get()?.takeIf { it.ticket.provider == provider && !it.ticket.isValid }
+                ?.result?.completeExceptionally(cancelled())
             // A sign-in to this provider still under way would sign it back in.
             current.signedOut(provider).copy(
                 pending = current.pending?.takeUnless { it.provider == provider },
@@ -794,8 +818,19 @@ class AuthRepositoryImpl internal constructor(
         "${provider.label} couldn't finish signing you in (${e.description ?: e.error}). Try again.",
     )
 
-    /** One sign-in attempt; [redirectState] identifies its browser callback, or is null for polling. */
-    private class Attempt(val redirectState: String?) {
+    /** Taken when a sign-in to [provider] begins; a later sign-out of [provider] makes it invalid. */
+    private inner class SignInTicket(val provider: Provider) {
+        private val signOutsSeen = signOuts.get(provider.ordinal)
+
+        /** False once [provider] has been signed out since this sign-in began. */
+        val isValid: Boolean get() = signOuts.get(provider.ordinal) == signOutsSeen
+    }
+
+    /**
+     * One sign-in attempt; [redirectState] identifies its browser callback, or is null for polling.
+     * [ticket] tells whether a sign-out of its provider has ended it.
+     */
+    private class Attempt(val redirectState: String?, val ticket: SignInTicket) {
         /** Completed only when this attempt's redirect is claimed. */
         val redirected = CompletableDeferred<Unit>()
         val result = CompletableDeferred<Session.Account>()
