@@ -105,9 +105,19 @@ Parallel save by default. `AppSettings.savesHistory(null)` is true, preserving l
 threads. When saving is off for a provider its answers remain in memory until the app
 closes but are not included in disk snapshots or exports; a thread with no kept turns
 is marked `Not saved` in Library. Changing the setting rewrites the store: turning it
-off removes that provider's stored turns, and turning it on stores its in-memory
-turns from then on. `ThreadRepositoryImpl` waits for settings to load before writing,
-so the defaults cannot accidentally discard saved history.
+off removes that provider's stored turns at the next successful save, and turning it
+on stores its in-memory turns from then on. `ThreadRepositoryImpl` waits for settings
+to load before writing, so the defaults cannot accidentally discard saved history.
+
+A save and a change of the setting never interleave: the writer reads the committed
+setting, takes the memory snapshot and replaces the file inside
+`SettingsRepository.withStableSettings`, and `update` waits for the save under way.
+What can still be on disk: while a save is in progress, a temporary file in app-private
+storage holds the snapshot being written. A temporary file may remain after an
+interrupted save; the app retries cleanup while running or after the next launch, when
+storage is available. If saving is turned back on and the app closes before the next
+save, answers already removed from the file are not restored. A stalled storage
+operation has no fixed time bound.
 
 `exportedThread` filters a thread to kept turns before Markdown, PDF or plain text
 export. `Share thread` applies the same retention filter. Each exported answer ends
