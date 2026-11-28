@@ -4,6 +4,7 @@ import com.searchapk.app.core.Provider
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.elementNames
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonTransformingSerializer
@@ -55,7 +56,8 @@ internal data class StoredSession(
  * A provider this version does not know (a later version may add one) is left out wherever it
  * appears, with its session, client or sign-in attempt, instead of making the whole record
  * unreadable; an unknown active provider gives way as in [AuthRecord.activeProvider]. A session
- * filed under a provider other than its own is left out too.
+ * filed under a provider other than its own is left out too, and so is one that holds both a key
+ * and tokens, or neither: the other sessions still load.
  */
 internal object AuthRecordSerializer : JsonTransformingSerializer<AuthRecord>(AuthRecord.serializer()) {
     private val singleSessionFields = setOf("apiKey", "tokens", "profile")
@@ -87,16 +89,17 @@ internal object AuthRecordSerializer : JsonTransformingSerializer<AuthRecord>(Au
             }
         }.mapValues { (name, value) ->
             when (name) {
-                "sessions" -> value.filterEntries { provider, session -> provider in knownProviders && session.providers() == setOf(provider) }
+                "sessions" -> value.filterEntries { provider, session -> provider in knownProviders && session.credentialProviders() == listOf(provider) }
                 "clients" -> value.filterEntries { provider, _ -> provider in knownProviders }
                 else -> value
             }
         },
     )
 
-    /** The providers a stored session's key and tokens name. */
-    private fun JsonElement.providers(): Set<String?> =
-        listOf("apiKey", "tokens").mapNotNull { (this as? JsonObject)?.get(it) as? JsonObject }.map { it["provider"].providerName() }.toSet()
+    /** The provider each credential (key or tokens) of a stored session names; a valid session has exactly one. */
+    private fun JsonElement.credentialProviders(): List<String?> =
+        listOf("apiKey", "tokens").mapNotNull { (this as? JsonObject)?.get(it)?.takeUnless { credential -> credential is JsonNull } }
+            .map { (it as? JsonObject)?.get("provider").providerName() }
 
     private fun JsonElement?.providerName(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
 

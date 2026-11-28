@@ -214,4 +214,28 @@ class AuthRecordTest {
         assertEquals("signed out stays signed out", AuthRecord(), decode(staleKey))
         assertEquals(AuthRecord(clients = mapOf(Provider.EXA to exaClient)), decode(staleTokens))
     }
+
+    @Test
+    fun aSessionWithBothAKeyAndTokensIsLeftOut() {
+        val stored = """
+            {"sessions":{"EXA":{"apiKey":{"provider":"EXA","key":"exa-key"},
+            "tokens":{"provider":"EXA","accessToken":"access-0","refreshToken":"refresh-0","expiresAt":1800003600000,
+            "clientId":"mcp_test","tokenEndpoint":"https://auth.exa.ai/oauth/token","revocationEndpoint":"https://auth.exa.ai/oauth/revoke"}},
+            "BRAVE":{"apiKey":{"provider":"BRAVE","key":"brave-key"}}},"active":"EXA"}
+        """.trimIndent()
+
+        val record = decode(stored)
+
+        assertEquals("only the session holding exactly one credential loads", mapOf(Provider.BRAVE to braveKey), record.sessions)
+        assertEquals(Provider.BRAVE, record.activeProvider())
+    }
+
+    @Test
+    fun aCredentialStoredAsNullDoesNotCountAsASecondOne() {
+        val stored = """
+            {"sessions":{"EXA":{"apiKey":{"provider":"EXA","key":"exa-key"},"tokens":null,"profile":null}},"active":"EXA"}
+        """.trimIndent()
+
+        assertEquals(AuthRecord(sessions = mapOf(Provider.EXA to exaKey), active = Provider.EXA), decode(stored))
+    }
 }
