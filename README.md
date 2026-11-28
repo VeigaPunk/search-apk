@@ -130,13 +130,16 @@ structure and design are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - A stopped Parallel answer has no partial text (Parallel supplies one large delta).
   Its low-effort follow-up-questions request is spent as soon as the answer stream is
   accepted, even when you stop the answer or it fails.
-- On 2026-11-28, release 0.4.0 was checked on an Android 16 emulator with a real
-  Search-only Brave key: sign-in, the web-search digest, Discover, export and sign-out
-  worked. Brave returned the expected `OPTION_NOT_IN_PLAN` for Answers;
-  `SUBSCRIPTION_TOKEN_INVALID` was also observed for a wrong key.
+- With a real Search-only Brave key, on Android 16 emulators: 0.4.0 updated in place
+  to 0.5.0 keeping its sign-in and thread, and sign-in, the web-search digest with
+  follow-ups, Discover (on 0.4.0), export and sign-out worked. Brave returned the
+  expected `OPTION_NOT_IN_PLAN` for Answers and `SUBSCRIPTION_TOKEN_INVALID` for a
+  wrong key.
 - Streamed Brave Answers and all authenticated Exa and Parallel requests have only
-  run against the fixture server. See [the verification record](docs/VERIFICATION.md)
-  for the complete coverage and the newer checks still to be recorded.
+  run against the fixture server. TalkBack and a physical phone were not checked. See
+  [the verification record](docs/VERIFICATION.md) for what was run.
+- A thread whose first answer is not kept but which holds a later kept answer is
+  still stored with its title, which is your first question.
 
 ## Licence and independence
 

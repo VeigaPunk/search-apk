@@ -5,7 +5,48 @@ assessing coverage and maintainers preparing a release; it does not imply untest
 routes work.
 
 ## 0.5.0
-Recorded when 0.5.0 is released.
+
+Checked on 2026-11-28 on the same two emulators as 0.4.0: Android 16 (API 36) and
+Android 8.0 (API 26, with Firefox). Automated checks: 522 unit tests (3 live tests
+skipped unless enabled), Android lint, and the release and fixture builds, locally and
+in CI.
+
+- `fixture` build, API 36: the four answer routes (Exa account with deep research, Exa
+  API key with its 429 and 402 errors, Parallel device sign-in then API key, Brave with
+  an Answers key and with a Search-only key), each with a streamed answer, a
+  follow-up, an error with Retry, and a kill and relaunch; a wrong key on every key
+  sheet. Three providers signed in together: the Home pill and **Search with**, a
+  switch during a running answer, a thread with answers from two providers and its
+  notice, per-provider Sign out and the add-provider screen. Save history: Brave
+  answers marked **Not saved** and gone after a relaunch, the export sheet's left-out
+  count, Markdown and PDF export and Share thread without the unsaved answers, turning
+  Exa's switch off and on. Discover, Library, the thread menu, licences (eight
+  entries), themes, font scales 1.3 and 2.0, 320dp width, landscape, rotation and
+  process death during an answer.
+- Upgrade, API 36: the published 0.4.0 APK, signed in with a real Search-only Brave
+  key and holding one thread, was updated in place with the release-signed 0.5.0
+  build; the sign-in and the thread were kept.
+- Live, API 36, release-signed build: with that Brave key, two follow-ups in a digest
+  thread stayed on the thread's subject, the plan notice appeared once, and every
+  result carried its own citation number. Exa's and Parallel's real sign-in pages
+  opened and a wrong key on each provider showed its rejection without signing Brave
+  out.
+- `fixture` build, API 26: sign-in with keys for all three providers and the Exa
+  account through Firefox, switching, a Brave answer marked not saved, Settings in the
+  dark theme, licences, Markdown export through the older file picker, kill and
+  relaunch. The release-signed build installed and showed Brave's live rejection of a
+  wrong key.
+
+Three changes were made after those walks. The AI-and-provider line on shared text
+and the wording of the missing-thread screen were then seen on API 36 in a short
+re-run on the released bytes, which also repeated a Brave digest with a follow-up.
+Decoding of HTML entities in Brave results is covered by unit tests only: the fixture
+sends none.
+
+Not checked: TalkBack navigation, a physical phone, a provider switch that fails from
+an already open sheet, and on a device that a follow-up to another provider leaves
+out the earlier provider's answers (the fixture server does not record request
+bodies; unit tests cover it).
 
 ## Live Brave Search, 2026-11-28
 
@@ -26,8 +67,8 @@ minutes old while still inside the requested date range. Tapping a Discover card
 This run found two defects which were subsequently corrected in the source: the Brave
 fallback did not include earlier questions in a follow-up, and bracketed footnote text
 in a Brave snippet could be rendered as the wrong citation. The fallback now carries
-earlier questions and sanitises snippet citation-like text; those corrections are
-covered in the 0.5.0 checks to be recorded above.
+earlier questions and sanitises snippet citation-like text; the 0.5.0 section above
+records the live re-check.
 
 The live run did not exercise successful streamed Brave Answers. Every authenticated
 Exa and Parallel request, and successful streamed Brave Answers, have been run only

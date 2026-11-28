@@ -1,0 +1,7 @@
+Several providers at once, and you choose what is kept.
+
+- Stay signed in to Exa, Parallel and Brave Search together; switch from Home or Settings
+- Each answer names its provider; a follow-up to another provider sends your questions, never the other provider's answers
+- Save history switch per provider, off by default for Brave Search
+- Brave Search-only keys: follow-ups keep the thread's context
+- Complete licence notices in the app
