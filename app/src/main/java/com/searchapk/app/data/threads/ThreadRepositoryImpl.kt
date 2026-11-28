@@ -2,9 +2,11 @@ package com.searchapk.app.data.threads
 
 import android.content.Context
 import android.util.Log
+import com.searchapk.app.core.AppSettings
 import com.searchapk.app.core.SearchThread
 import com.searchapk.app.core.ThreadRepository
 import com.searchapk.app.core.TurnStatus
+import com.searchapk.app.core.savesHistory
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -42,10 +45,16 @@ import kotlinx.serialization.json.Json
  * writes per second at most and the last change is always written. A failed save is retried with a
  * delay that doubles up to [WRITE_RETRY_MAX_DELAY_MS]. Each save goes to a temp file that is fsynced
  * and renamed over the real one, so a crash never leaves a half-written file.
+ *
+ * Only kept turns ([AppSettings.savesHistory]) are written: a thread is stored with its kept turns
+ * and left out when it has none, while memory keeps every turn for the session. A change of
+ * [AppSettings.unsavedProviders] rewrites the store, and turns of a provider that is no longer
+ * kept are dropped when the store is loaded.
  */
 class ThreadRepositoryImpl internal constructor(
     private val file: File,
     private val json: Json,
+    private val settings: StateFlow<AppSettings>,
     scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val writeIntervalMs: Long = WRITE_INTERVAL_MS,
@@ -53,8 +62,8 @@ class ThreadRepositoryImpl internal constructor(
     private val readStore: (File) -> String = { String(Files.readAllBytes(it.toPath())) },
 ) : ThreadRepository {
 
-    constructor(context: Context, json: Json, appScope: CoroutineScope) :
-        this(File(context.filesDir, FILE_NAME), json, appScope)
+    constructor(context: Context, json: Json, settings: StateFlow<AppSettings>, appScope: CoroutineScope) :
+        this(File(context.filesDir, FILE_NAME), json, settings, appScope)
 
     private val state = MutableStateFlow<List<SearchThread>>(emptyList())
     override val threads: StateFlow<List<SearchThread>> = state.asStateFlow()
@@ -78,6 +87,14 @@ class ThreadRepositoryImpl internal constructor(
     private val mutationLock = Any()
 
     init {
+        // Turning a provider off removes its stored turns; turning it on stores its in-memory ones.
+        val unsavedAtStart = settings.value.unsavedProviders
+        scope.launch(io) {
+            settings.map { it.unsavedProviders }
+                .distinctUntilChanged()
+                .dropWhile { it == unsavedAtStart }
+                .collect { dirty.trySend(Unit) }
+        }
         scope.launch(io) {
             try {
                 fileLock.withLock { load() }
@@ -179,7 +196,9 @@ class ThreadRepositoryImpl internal constructor(
             quarantine(e)
             emptyList()
         }
-        val repaired = stored.map { it.withoutStreamingTurns() }
+        // A provider turned off just before the process died: its stored turns go now.
+        val current = settings.value
+        val repaired = stored.mapNotNull { it.keptBy(current)?.withoutStreamingTurns() }
         // Threads changed while the store was unreadable are newer than their stored copies.
         val merged = synchronized(mutationLock) {
             val memory = state.value
@@ -220,7 +239,8 @@ class ThreadRepositoryImpl internal constructor(
         fileLock.withLock {
             if (needsReload) return@withLock true
             try {
-                writeSnapshot(state.value)
+                val current = settings.value
+                writeSnapshot(state.value.mapNotNull { it.keptBy(current) })
                 true
             } catch (e: IOException) {
                 // Memory stays authoritative; without a retry a finished answer could reload as stopped.
@@ -254,6 +274,13 @@ class ThreadRepositoryImpl internal constructor(
         private const val WRITE_RETRY_MAX_DELAY_MS = 30_000L
 
         private fun sorted(threads: List<SearchThread>) = threads.sortedByDescending { it.updatedAt }
+
+        /** The thread as stored: only its kept turns, or null when it has none. */
+        private fun SearchThread.keptBy(settings: AppSettings): SearchThread? {
+            if (turns.isNotEmpty() && turns.all { settings.savesHistory(it.provider) }) return this
+            val kept = turns.filter { settings.savesHistory(it.provider) }
+            return if (kept.isEmpty()) null else copy(turns = kept)
+        }
 
         /** A turn still streaming when the process died can never finish: show it as stopped. */
         private fun SearchThread.withoutStreamingTurns(): SearchThread =
