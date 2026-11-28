@@ -174,7 +174,19 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK }
 data class AppSettings(
     val theme: ThemeMode = ThemeMode.SYSTEM,
     val defaultMode: SearchMode = SearchMode.SEARCH,
+    /**
+     * Providers whose answers are shown but not kept: their turns are never written to the thread
+     * store and are left out of exports. Brave Search by default: its API terms allow only
+     * transient storage of results unless the key's plan grants storage rights.
+     */
+    val unsavedProviders: Set<Provider> = setOf(Provider.BRAVE),
 )
+
+/**
+ * Whether a turn sent to [provider] is written to the thread store and included in exports. A
+ * turn with no recorded provider predates the setting and is kept.
+ */
+fun AppSettings.savesHistory(provider: Provider?): Boolean = provider == null || provider !in unsavedProviders
 
 /** The only exception type that crosses the data layer boundary. `message` is user-presentable. */
 class SearchException(
