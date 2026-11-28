@@ -169,7 +169,7 @@ private fun ThreadNotFound(onBack: () -> Unit) {
             Text("Thread not found", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
             Spacer(Modifier.height(6.dp))
             Text(
-                "It may have been deleted.",
+                "It may have been deleted, or its answers were not saved.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textMuted,
                 textAlign = TextAlign.Center,
