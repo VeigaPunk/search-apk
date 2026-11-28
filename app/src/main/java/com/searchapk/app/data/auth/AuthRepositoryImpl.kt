@@ -31,7 +31,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -86,6 +85,14 @@ class AuthRepositoryImpl internal constructor(
      * sign-in screen shows its progress and failure.
      */
     internal val redirectState: StateFlow<RedirectState> = _redirect.asStateFlow()
+
+    private val redirectLock = Any()
+
+    /**
+     * Guarded by [redirectLock]: the sign-in whose progress [redirectState] shows, the only one that
+     * may publish what follows it; null when it shows no progress.
+     */
+    private var redirectOwner: Any? = null
 
     private val _device = MutableStateFlow<DeviceSignIn?>(null)
 
@@ -427,11 +434,11 @@ class AuthRepositoryImpl internal constructor(
      * approval counts; anything else drops it without a word.
      */
     private suspend fun checkLeftOver(pending: PendingDeviceAuthorization) {
-        val finishing = RedirectState.InProgress(pending.provider)
+        val owner = Any()
         try {
             val config = oauthConfigs[pending.provider] ?: return
             if (pending.expiresAt <= clock()) return
-            _redirect.compareAndSet(RedirectState.Idle, finishing)
+            startRedirect(owner, pending.provider, onlyIfIdle = true)
             repeat(LEFT_OVER_POLLS) { index ->
                 if (index > 0) delay(pending.intervalMs)
                 val answer = pollDevice(config, pending)
@@ -444,7 +451,7 @@ class AuthRepositoryImpl internal constructor(
             // Refused, expired, replaced or unsaved: nothing to show.
         } finally {
             withContext(NonCancellable) { dropDevice(pending) }
-            _redirect.compareAndSet(finishing, RedirectState.Idle)
+            publishRedirect(owner, RedirectState.Idle)
         }
     }
 
@@ -478,6 +485,8 @@ class AuthRepositoryImpl internal constructor(
         val params = RedirectParams.parse(uri) ?: return
         scope.launch {
             restored.join()
+            // This exchange: once it shows its progress, the owner of what is shown.
+            val exchange = Any()
             var waiting: Attempt? = null
             var provider: Provider? = null
             val outcome = try {
@@ -488,7 +497,7 @@ class AuthRepositoryImpl internal constructor(
                     provider = request.provider
                     val owner = attempt.get()?.takeIf { it.redirectState == request.state }
                     waiting = owner?.takeIf { !it.result.isCompleted }
-                    if (waiting == null) _redirect.value = RedirectState.InProgress(request.provider)
+                    if (waiting == null) startRedirect(exchange, request.provider)
                     waiting?.redirected?.complete(Unit)
                     request to (owner?.ticket ?: restoredTicket(request.provider))
                 }
@@ -509,16 +518,46 @@ class AuthRepositoryImpl internal constructor(
                 return@launch
             }
             // A failed attempt shows even while the provider's earlier session is kept; a cancelled one does not.
-            _redirect.value = outcome.exceptionOrNull()
-                ?.takeUnless { it is SearchException && it.kind == SearchException.Kind.CANCELLED }
-                ?.let { RedirectState.Failed(it.message ?: "Sign-in failed. Try again.", provider) }
-                ?: RedirectState.Idle
+            publishRedirect(
+                exchange,
+                outcome.exceptionOrNull()
+                    ?.takeUnless { it is SearchException && it.kind == SearchException.Kind.CANCELLED }
+                    ?.let { RedirectState.Failed(it.message ?: "Sign-in failed. Try again.", provider) }
+                    ?: RedirectState.Idle,
+            )
+        }
+    }
+
+    /** Shows the progress of [owner], a sign-in to [provider], which takes over what is shown; with [onlyIfIdle] only when nothing is. */
+    private fun startRedirect(owner: Any, provider: Provider, onlyIfIdle: Boolean = false) = synchronized(redirectLock) {
+        if (!onlyIfIdle || _redirect.value == RedirectState.Idle) {
+            redirectOwner = owner
+            publishRedirect(owner, RedirectState.InProgress(provider))
+        }
+    }
+
+    /**
+     * Shows [next], the progress or outcome of [owner], only while [owner] still owns what is shown:
+     * after a sign-out cleared it or a newer sign-in took it over, a late outcome shows nothing.
+     */
+    private fun publishRedirect(owner: Any, next: RedirectState) = synchronized(redirectLock) {
+        if (redirectOwner === owner) {
+            _redirect.value = next
+            if (next !is RedirectState.InProgress) redirectOwner = null
+        }
+    }
+
+    /** Clears what is shown, whoever shows it, when [clears] says so. */
+    private fun clearRedirect(clears: (RedirectState) -> Boolean) = synchronized(redirectLock) {
+        if (clears(_redirect.value)) {
+            _redirect.value = RedirectState.Idle
+            redirectOwner = null
         }
     }
 
     /** Clears a shown [RedirectState.Failed]. */
     internal fun dismissRedirectFailure() {
-        _redirect.update { if (it is RedirectState.Failed) RedirectState.Idle else it }
+        clearRedirect { it is RedirectState.Failed }
     }
 
     override suspend fun switchTo(provider: Provider) {
@@ -546,13 +585,13 @@ class AuthRepositoryImpl internal constructor(
             )
         }
         // Only this provider's sign-in progress or failure goes; another provider's stays on screen.
-        _redirect.update { shown ->
+        clearRedirect { shown ->
             val owner = when (shown) {
                 is RedirectState.InProgress -> shown.provider
                 is RedirectState.Failed -> shown.provider
                 RedirectState.Idle -> null
             }
-            if (owner == provider) RedirectState.Idle else shown
+            owner == provider
         }
         revoke(tokens)
     }

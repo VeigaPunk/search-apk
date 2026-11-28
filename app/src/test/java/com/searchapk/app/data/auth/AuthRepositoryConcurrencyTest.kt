@@ -19,6 +19,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -384,5 +386,47 @@ class AuthRepositoryConcurrencyTest {
         } finally {
             signIn.cancel()
         }
+    }
+
+    @Test
+    fun aRefusalArrivingAfterItsProviderWasSignedOutShowsNothing() = runBlocking {
+        // Left by a process killed while Exa's page was open: no sign-in call waits for this request.
+        val pending = PendingAuthorization(
+            provider = Provider.EXA,
+            redirectUri = "com.searchapk.app:/oauth2redirect",
+            state = "state-1",
+            codeVerifier = "verifier-1",
+            clientId = "mcp_test",
+            tokenEndpoint = "${exa.issuer}/oauth/token",
+            revocationEndpoint = null,
+            createdAt = now,
+        )
+        val store = InMemoryAuthStore(AuthRecord(pending = pending))
+        val exchanging = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        exa.token = {
+            exchanging.complete(Unit)
+            check(release.await(5, TimeUnit.SECONDS))
+            oauthError("invalid_grant", "fixture refusal")
+        }
+        val auth = repo(store)
+        auth.state.first { it !is AuthState.Loading }
+
+        val finishing = try {
+            auth.handleRedirect("com.searchapk.app:/oauth2redirect?code=code-1&state=state-1")
+            withTimeout(5_000) { exchanging.await() }
+            assertEquals(RedirectState.InProgress(Provider.EXA), auth.redirectState.value)
+            val running = scope.coroutineContext.job.children.toList()
+
+            auth.signOut(Provider.EXA)
+            assertEquals(RedirectState.Idle, auth.redirectState.value)
+            running
+        } finally {
+            release.countDown()
+        }
+        finishing.joinAll()
+
+        assertEquals("the signed-out sign-in must not show its late failure", RedirectState.Idle, auth.redirectState.value)
+        assertEquals(1, exa.requestsTo("/oauth/token").size)
     }
 }
