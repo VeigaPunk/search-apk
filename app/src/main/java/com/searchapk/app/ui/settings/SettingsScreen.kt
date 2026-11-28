@@ -500,45 +500,19 @@ private fun ProviderRow(
     val colors = AppTheme.colors
     val session = status.session
     val active = status.active
-    BoxWithConstraints {
-        // Like the version row: when the row is narrow for the font scale, the action goes under
-        // the text instead of squeezing it until words break.
-        val stacked = maxWidth < 300.dp * LocalDensity.current.fontScale
-        val interaction = if (session != null) {
-            Modifier
-                .selectable(selected = active, role = Role.RadioButton, onClick = onSelect)
-                .semantics { if (active) stateDescription = "Active" }
-        } else {
-            Modifier.clickable(role = Role.Button, onClickLabel = "Sign in", onClick = onSignIn)
-        }
-        val action: @Composable () -> Unit = {
-            if (session != null) {
-                TextButton(onClick = onSignOut, enabled = signOutEnabled) {
-                    if (signingOut) {
-                        CircularProgressIndicator(Modifier.size(16.dp), color = colors.textMuted, strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(
-                        "Sign out",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.danger.copy(alpha = if (signOutEnabled) 1f else 0.45f),
-                    )
-                }
-            } else {
-                Text(
-                    "Sign in",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.accent,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                )
-            }
-        }
+    // Selection is one node and Sign out its sibling, never a button nested inside a clickable row.
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier
-                .fillMaxWidth()
+                .weight(1f)
                 .heightIn(min = 56.dp)
-                .then(interaction)
-                .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                .then(
+                    if (session != null) {
+                        Modifier.selectable(selected = active, role = Role.RadioButton, onClickLabel = "Search with ${status.provider.label}", onClick = onSelect)
+                    } else {
+                        Modifier.clickable(role = Role.Button, onClickLabel = "Sign in to ${status.provider.label}", onClick = onSignIn)
+                    },
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ProviderMark(
@@ -568,11 +542,31 @@ private fun ProviderRow(
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (stacked) action()
+                if (session == null) {
+                    Text(
+                        "Sign in",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.accent,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
             }
-            if (!stacked) {
-                Spacer(Modifier.width(8.dp))
-                action()
+        }
+        if (session != null) {
+            TextButton(
+                onClick = onSignOut,
+                enabled = signOutEnabled,
+                modifier = Modifier.semantics { contentDescription = "Sign out of ${status.provider.label}" },
+            ) {
+                if (signingOut) {
+                    CircularProgressIndicator(Modifier.size(16.dp), color = colors.textMuted, strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(
+                    "Sign out",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.danger.copy(alpha = if (signOutEnabled) 1f else 0.45f),
+                )
             }
         }
     }
