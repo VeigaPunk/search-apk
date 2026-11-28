@@ -92,12 +92,14 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.searchapk.app.core.AppSettings
 import com.searchapk.app.core.Focus
 import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.SearchThread
 import com.searchapk.app.core.Turn
 import com.searchapk.app.core.TurnStatus
+import com.searchapk.app.core.savesHistory
 import com.searchapk.app.ui.components.AskBar
 import com.searchapk.app.ui.components.ErrorNotice
 import com.searchapk.app.ui.theme.AppTheme
@@ -177,6 +179,8 @@ internal fun ThreadPage(
     snackbarHostState: SnackbarHostState,
     /** The provider new questions go to; null when none is signed in. */
     activeProvider: Provider?,
+    /** Decides which turns are kept: the others are marked "not saved" and left out of exports. */
+    settings: AppSettings,
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
 ) {
@@ -368,6 +372,7 @@ internal fun ThreadPage(
                     PageRowContent(
                         row = row,
                         busy = busy,
+                        settings = settings,
                         callbacks = callbacks,
                         onShowSources = { sourcesTurnId = row.turn.id },
                         onAskRelated = { question -> callbacks.onAsk(question, mode, focus) },
@@ -463,6 +468,7 @@ private fun fillerFor(info: LazyListLayoutInfo, questionKey: String?, questionIn
 private fun LazyItemScope.PageRowContent(
     row: PageRow,
     busy: Boolean,
+    settings: AppSettings,
     callbacks: ThreadCallbacks,
     onShowSources: () -> Unit,
     onAskRelated: (String) -> Unit,
@@ -494,6 +500,7 @@ private fun LazyItemScope.PageRowContent(
         RowKind.ACTIONS -> TurnActions(
             mode = turn.mode,
             provider = turn.provider,
+            saved = settings.savesHistory(turn.provider),
             canRewrite = !busy,
             showRewrite = row.lastTurn,
             onShare = { callbacks.onShare(turn) },

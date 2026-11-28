@@ -1,11 +1,13 @@
 package com.searchapk.app.ui.thread
 
+import com.searchapk.app.core.AppSettings
 import com.searchapk.app.core.Focus
 import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.SearchThread
 import com.searchapk.app.core.Turn
 import com.searchapk.app.core.TurnStatus
+import com.searchapk.app.core.savesHistory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -18,10 +20,17 @@ class ProviderNotesTest {
 
     @Test
     fun `the footer names a known provider and keeps today's text otherwise`() {
-        assertEquals("Exa · Search", answeredLabel(SearchMode.SEARCH, Provider.EXA))
-        assertEquals("Answered by Exa · Search mode", answeredDescription(SearchMode.SEARCH, Provider.EXA))
-        assertEquals("Search", answeredLabel(SearchMode.SEARCH, null))
-        assertEquals("Answered with Search mode", answeredDescription(SearchMode.SEARCH, null))
+        assertEquals("Exa · Search", answeredLabel(SearchMode.SEARCH, Provider.EXA, saved = true))
+        assertEquals("Answered by Exa · Search mode", answeredDescription(SearchMode.SEARCH, Provider.EXA, saved = true))
+        assertEquals("Search", answeredLabel(SearchMode.SEARCH, null, saved = true))
+        assertEquals("Answered with Search mode", answeredDescription(SearchMode.SEARCH, null, saved = true))
+    }
+
+    @Test
+    fun `the footer of an answer that is not kept says so`() {
+        val saved = AppSettings().savesHistory(Provider.BRAVE)
+        assertEquals("Brave Search · Search · not saved", answeredLabel(SearchMode.SEARCH, Provider.BRAVE, saved))
+        assertEquals("Answered by Brave Search · Search mode · not saved", answeredDescription(SearchMode.SEARCH, Provider.BRAVE, saved))
     }
 
     @Test

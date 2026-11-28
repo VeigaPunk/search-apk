@@ -5,6 +5,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.tooling.preview.Preview
+import com.searchapk.app.core.AppSettings
 import com.searchapk.app.core.Focus
 import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchMode
@@ -94,7 +95,7 @@ private val NoCallbacks = ThreadCallbacks(
 private fun PreviewPage(theme: ThemeMode, thread: SearchThread, activeProvider: Provider = Provider.EXA) {
     AppTheme(theme) {
         Surface {
-            ThreadPage(thread, "", NoCallbacks, remember { SnackbarHostState() }, activeProvider)
+            ThreadPage(thread, "", NoCallbacks, remember { SnackbarHostState() }, activeProvider, AppSettings())
         }
     }
 }
@@ -157,4 +158,17 @@ private fun SourcesListPreview() {
     AppTheme(ThemeMode.LIGHT) {
         Surface { SourcesList(PreviewSources, onOpenSource = {}) }
     }
+}
+
+@Preview(name = "Thread · Brave Search answer not saved, small, large font", widthDp = 320, heightDp = 1400, fontScale = 2f)
+@Composable
+private fun ThreadNotSavedPreview() {
+    PreviewPage(
+        ThemeMode.DARK,
+        previewThread(
+            previewTurn(TurnStatus.COMPLETE, sources = emptyList()).copy(id = "first"),
+            previewTurn(TurnStatus.COMPLETE, sources = emptyList()).copy(query = "Which carmakers have announced solid-state models?", provider = Provider.BRAVE),
+        ),
+        activeProvider = Provider.BRAVE,
+    )
 }

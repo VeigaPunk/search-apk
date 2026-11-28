@@ -65,6 +65,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -381,11 +382,15 @@ internal fun ImageStrip(sources: List<Source>, onOpenSource: (Source) -> Unit, m
     }
 }
 
-/** Quiet row under a finished answer: share, rewrite, and copy, with the provider and mode that produced it. */
+/**
+ * Quiet row under a finished answer: share, rewrite, and copy, with the provider and mode that
+ * produced it, and "not saved" when the answer is shown but not kept ([saved] false).
+ */
 @Composable
 internal fun TurnActions(
     mode: SearchMode,
     provider: Provider?,
+    saved: Boolean,
     canRewrite: Boolean,
     showRewrite: Boolean = true,
     onShare: () -> Unit,
@@ -401,19 +406,21 @@ internal fun TurnActions(
         QuietIconButton(Icons.Outlined.IosShare, "Share answer", onShare)
         if (showRewrite) QuietIconButton(Icons.Outlined.Autorenew, "Rewrite answer", onRewrite, enabled = canRewrite)
         QuietIconButton(Icons.Outlined.ContentCopy, "Copy answer", onCopy)
-        // The label takes what the buttons leave and is cut short rather than pushing them out.
+        // The label takes what the buttons leave and is cut short rather than pushing them out;
+        // "not saved" must stay readable, so that label wraps instead.
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
             Row(
-                Modifier.semantics(mergeDescendants = true) { contentDescription = answeredDescription(mode, provider) },
+                Modifier.semantics(mergeDescendants = true) { contentDescription = answeredDescription(mode, provider, saved) },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(mode.icon, contentDescription = null, tint = colors.textSubtle, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    answeredLabel(mode, provider),
+                    answeredLabel(mode, provider, saved),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.textSubtle,
-                    maxLines = 1,
+                    textAlign = TextAlign.End,
+                    maxLines = if (saved) 1 else 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

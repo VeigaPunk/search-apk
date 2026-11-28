@@ -59,6 +59,7 @@ fun ThreadScreen(container: AppContainer, threadId: String, onBack: () -> Unit, 
     }
     val load by viewModel.thread.collectAsStateWithLifecycle()
     val auth by container.auth.state.collectAsStateWithLifecycle()
+    val settings by container.settings.settings.collectAsStateWithLifecycle()
     // A thread is not tied to a provider: a follow-up goes to the active one.
     val activeProvider = (auth as? AuthState.SignedIn)?.session?.provider
     val context = LocalContext.current
@@ -113,14 +114,14 @@ fun ThreadScreen(container: AppContainer, threadId: String, onBack: () -> Unit, 
         ThreadLoad.Missing -> {
             val retained = lastShown.thread
             if (deleting && retained != null) {
-                ThreadPage(retained, viewModel.draft, callbacks, snackbar, activeProvider)
+                ThreadPage(retained, viewModel.draft, callbacks, snackbar, activeProvider, settings)
             } else {
                 ThreadNotFound(onBack)
             }
         }
         is ThreadLoad.Loaded -> {
             lastShown.thread = state.thread
-            ThreadPage(state.thread, viewModel.draft, callbacks, snackbar, activeProvider)
+            ThreadPage(state.thread, viewModel.draft, callbacks, snackbar, activeProvider, settings)
         }
     }
 }

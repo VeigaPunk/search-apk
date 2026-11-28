@@ -6,13 +6,19 @@ import com.searchapk.app.core.SearchThread
 import com.searchapk.app.core.Turn
 import com.searchapk.app.core.TurnStatus
 
-/** The visible footer beside a finished answer's actions: its provider when known, then its mode. */
-internal fun answeredLabel(mode: SearchMode, provider: Provider?): String =
-    if (provider == null) mode.label else "${provider.label} · ${mode.label}"
+/**
+ * The visible footer beside a finished answer's actions: its provider when known, then its mode,
+ * then "not saved" when the answer is shown but not kept ([saved] false).
+ */
+internal fun answeredLabel(mode: SearchMode, provider: Provider?, saved: Boolean): String =
+    (if (provider == null) mode.label else "${provider.label} · ${mode.label}") + if (saved) "" else NOT_SAVED
 
-/** What the footer reads out: who answered when known, and with which mode. */
-internal fun answeredDescription(mode: SearchMode, provider: Provider?): String =
-    if (provider == null) "Answered with ${mode.label} mode" else "Answered by ${provider.label} · ${mode.label} mode"
+/** What the footer reads out: who answered when known, with which mode, and whether it is not kept. */
+internal fun answeredDescription(mode: SearchMode, provider: Provider?, saved: Boolean): String =
+    (if (provider == null) "Answered with ${mode.label} mode" else "Answered by ${provider.label} · ${mode.label} mode") +
+        if (saved) "" else NOT_SAVED
+
+private const val NOT_SAVED = " · not saved"
 
 /**
  * The line above the follow-up bar when the next question goes to [active] but the thread's last
