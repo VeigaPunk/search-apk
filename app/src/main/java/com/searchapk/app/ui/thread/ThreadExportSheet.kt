@@ -29,7 +29,12 @@ internal enum class ThreadExportFormat(val mimeType: String, val extension: Stri
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ThreadExportSheet(onSelect: (ThreadExportFormat) -> Unit, onDismiss: () -> Unit) {
+internal fun ThreadExportSheet(
+    /** Which answers the export leaves out, e.g. "1 answer from Brave Search is not included."; null when none. */
+    leftOut: String?,
+    onSelect: (ThreadExportFormat) -> Unit,
+    onDismiss: () -> Unit,
+) {
     val colors = AppTheme.colors
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -42,8 +47,16 @@ internal fun ThreadExportSheet(onSelect: (ThreadExportFormat) -> Unit, onDismiss
             Text(
                 "Export thread",
                 style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp),
+                modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = if (leftOut == null) 8.dp else 4.dp),
             )
+            if (leftOut != null) {
+                Text(
+                    leftOut,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                    modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 12.dp),
+                )
+            }
             ThreadExportFormat.entries.forEachIndexed { index, format ->
                 if (index > 0) HorizontalDivider(color = colors.border, thickness = Dp.Hairline)
                 Row(

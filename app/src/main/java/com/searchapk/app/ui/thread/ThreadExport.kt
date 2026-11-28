@@ -1,8 +1,32 @@
 package com.searchapk.app.ui.thread
 
+import com.searchapk.app.core.AppSettings
 import com.searchapk.app.core.SearchThread
 import com.searchapk.app.core.Turn
 import com.searchapk.app.core.TurnStatus
+import com.searchapk.app.core.savesHistory
+import com.searchapk.app.ui.components.providerNames
+
+/** The thread as every export format writes it: only the turns whose answers are kept. */
+internal fun exportedThread(thread: SearchThread, settings: AppSettings): SearchThread =
+    thread.copy(turns = thread.turns.filter { settings.savesHistory(it.provider) })
+
+private fun SearchThread.turnsNotKept(settings: AppSettings): List<Turn> = turns.filterNot { settings.savesHistory(it.provider) }
+
+/** Why Export is off: the thread has turns but none of them is kept. Null when there is something to export. */
+internal fun exportDisabledReason(thread: SearchThread, settings: AppSettings): String? {
+    val notKept = thread.turnsNotKept(settings)
+    if (notKept.isEmpty() || notKept.size < thread.turns.size) return null
+    return "Answers from ${providerNames(notKept.mapNotNull { it.provider })} are not kept, so there is nothing to export."
+}
+
+/** The export sheet's line about the answers it leaves out, naming each provider once; null when none is. */
+internal fun exportLeftOutNote(thread: SearchThread, settings: AppSettings): String? {
+    val notKept = thread.turnsNotKept(settings)
+    if (notKept.isEmpty()) return null
+    val from = providerNames(notKept.mapNotNull { it.provider })
+    return if (notKept.size == 1) "1 answer from $from is not included." else "${notKept.size} answers from $from are not included."
+}
 
 /** Export formats share one deterministic, title-derived safe filename. */
 internal fun exportFileName(thread: SearchThread, extension: String): String {

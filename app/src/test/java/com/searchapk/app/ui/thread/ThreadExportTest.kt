@@ -1,5 +1,6 @@
 package com.searchapk.app.ui.thread
 
+import com.searchapk.app.core.AppSettings
 import com.searchapk.app.core.Focus
 import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchMode
@@ -9,6 +10,7 @@ import com.searchapk.app.core.Turn
 import com.searchapk.app.core.TurnStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ThreadExportTest {
@@ -145,6 +147,62 @@ class ThreadExportTest {
         assertEquals("Batteries - solid-state.md", exportFileName(fixture.copy(title = " Batteries: solid-state? "), "md"))
         assertEquals(64, exportFileName(fixture.copy(title = "a".repeat(100)), "pdf").length)
         assertEquals("Search thread.txt", exportFileName(fixture.copy(title = "/// "), "txt"))
+    }
+
+    private fun braveTurn(id: String, answer: String) = Turn(
+        id = id, query = "Brave question $id", mode = SearchMode.SEARCH, focus = Focus.WEB, createdAt = 2,
+        answer = answer, status = TurnStatus.COMPLETE, provider = Provider.BRAVE,
+    )
+
+    @Test
+    fun `every format leaves out the answers that are not kept`() {
+        val thread = fixture.copy(turns = fixture.turns + braveTurn("3", "Brave says hello."))
+        val exported = exportedThread(thread, AppSettings())
+
+        assertEquals(threadMarkdown(fixture), threadMarkdown(exported))
+        assertEquals(threadPlainText(fixture), threadPlainText(exported))
+        // What the PDF draws.
+        assertEquals(exportParagraphs(fixture), exportParagraphs(exported))
+        assertFalse("Brave" in threadMarkdown(exported))
+    }
+
+    @Test
+    fun `a thread of turns stored before providers were recorded is kept and exported whole`() {
+        val legacy = fixture.copy(turns = fixture.turns.map { it.copy(provider = null) })
+        val nothingSaved = AppSettings(unsavedProviders = Provider.entries.toSet())
+
+        assertEquals(legacy, exportedThread(legacy, nothingSaved))
+        assertNull(exportDisabledReason(legacy, nothingSaved))
+        assertNull(exportLeftOutNote(legacy, nothingSaved))
+    }
+
+    @Test
+    fun `export is off with a reason when no answer is kept`() {
+        val brave = fixture.copy(turns = listOf(braveTurn("1", "One."), braveTurn("2", "Two.")))
+        assertEquals("Answers from Brave Search are not kept, so there is nothing to export.", exportDisabledReason(brave, AppSettings()))
+        assertEquals(emptyList<Turn>(), exportedThread(brave, AppSettings()).turns)
+
+        val exaAndBrave = brave.copy(turns = brave.turns + fixture.turns.first())
+        assertNull(exportDisabledReason(exaAndBrave, AppSettings()))
+        assertEquals(
+            "Answers from Exa and Brave Search are not kept, so there is nothing to export.",
+            exportDisabledReason(exaAndBrave, AppSettings(unsavedProviders = setOf(Provider.EXA, Provider.BRAVE))),
+        )
+    }
+
+    @Test
+    fun `the export sheet counts the answers it leaves out and names each provider once`() {
+        assertNull(exportLeftOutNote(fixture, AppSettings()))
+
+        val oneBrave = fixture.copy(turns = fixture.turns + braveTurn("3", "Three."))
+        assertEquals("1 answer from Brave Search is not included.", exportLeftOutNote(oneBrave, AppSettings()))
+
+        val twoBrave = oneBrave.copy(turns = oneBrave.turns + braveTurn("4", "Four."))
+        assertEquals("2 answers from Brave Search are not included.", exportLeftOutNote(twoBrave, AppSettings()))
+        assertEquals(
+            "3 answers from Exa and Brave Search are not included.",
+            exportLeftOutNote(twoBrave, AppSettings(unsavedProviders = setOf(Provider.EXA, Provider.BRAVE))),
+        )
     }
 
     private companion object {

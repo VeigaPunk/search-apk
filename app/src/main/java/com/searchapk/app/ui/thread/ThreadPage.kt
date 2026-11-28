@@ -191,6 +191,9 @@ internal fun ThreadPage(
     val lastTurn = thread.turns.lastOrNull()
     val busy = thread.turns.any { it.status == TurnStatus.STREAMING }
     val notice = followUpNotice(thread, activeProvider)
+    // Exports carry only kept turns; with none, Export is off and says why.
+    val exported = remember(thread, settings) { exportedThread(thread, settings) }
+    val exportNote = exportDisabledReason(thread, settings)
 
     val lastMode = lastTurn?.mode ?: SearchMode.SEARCH
     val lastFocus = lastTurn?.focus ?: Focus.WEB
@@ -229,13 +232,13 @@ internal fun ThreadPage(
         }
     }
     val markdownLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
-        if (uri != null) scope.launch { exportUri(uri, thread) } else pendingExportFormat = null
+        if (uri != null) scope.launch { exportUri(uri, exported) } else pendingExportFormat = null
     }
     val pdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
-        if (uri != null) scope.launch { exportUri(uri, thread) } else pendingExportFormat = null
+        if (uri != null) scope.launch { exportUri(uri, exported) } else pendingExportFormat = null
     }
     val textLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        if (uri != null) scope.launch { exportUri(uri, thread) } else pendingExportFormat = null
+        if (uri != null) scope.launch { exportUri(uri, exported) } else pendingExportFormat = null
     }
 
     // --- Scrolling -------------------------------------------------------------------------
@@ -330,7 +333,8 @@ internal fun ThreadPage(
                 onBack = callbacks.onBack,
                 onShareThread = callbacks.onShareThread,
                 onDelete = { confirmDelete = true },
-                onExport = if (busy || exporting) null else ({ showExport = true }),
+                onExport = if (busy || exporting || exported.turns.isEmpty()) null else ({ showExport = true }),
+                exportNote = exportNote,
             )
         },
         bottomBar = {
@@ -406,6 +410,7 @@ internal fun ThreadPage(
 
     if (showExport) {
         ThreadExportSheet(
+            leftOut = exportLeftOutNote(thread, settings),
             onSelect = { format ->
                 pendingExportFormat = format.name
                 showExport = false
@@ -527,6 +532,8 @@ private fun ThreadTopBar(
     showTitle: Boolean,
     showDivider: Boolean,
     onExport: (() -> Unit)?,
+    /** Why Export is off when it is not the usual reason (an answer still running); shown under it. */
+    exportNote: String?,
     onBack: () -> Unit,
     onShareThread: () -> Unit,
     onDelete: () -> Unit,
@@ -567,7 +574,14 @@ private fun ThreadTopBar(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Export", color = if (onExport == null) colors.textMuted else colors.textPrimary) },
+                        text = {
+                            Column(Modifier.padding(vertical = if (exportNote == null) 0.dp else 8.dp)) {
+                                Text("Export", color = if (onExport == null) colors.textMuted else colors.textPrimary)
+                                if (exportNote != null) {
+                                    Text(exportNote, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                                }
+                            }
+                        },
                         enabled = onExport != null,
                         leadingIcon = { Icon(Icons.Outlined.Download, contentDescription = null, tint = colors.textMuted) },
                         onClick = {
