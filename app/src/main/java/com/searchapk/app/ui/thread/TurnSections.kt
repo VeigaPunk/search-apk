@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Source
 import com.searchapk.app.ui.components.AppMark
@@ -380,10 +381,11 @@ internal fun ImageStrip(sources: List<Source>, onOpenSource: (Source) -> Unit, m
     }
 }
 
-/** Quiet row under a finished answer: share, rewrite, and copy, with the mode that produced it. */
+/** Quiet row under a finished answer: share, rewrite, and copy, with the provider and mode that produced it. */
 @Composable
 internal fun TurnActions(
     mode: SearchMode,
+    provider: Provider?,
     canRewrite: Boolean,
     showRewrite: Boolean = true,
     onShare: () -> Unit,
@@ -399,14 +401,22 @@ internal fun TurnActions(
         QuietIconButton(Icons.Outlined.IosShare, "Share answer", onShare)
         if (showRewrite) QuietIconButton(Icons.Outlined.Autorenew, "Rewrite answer", onRewrite, enabled = canRewrite)
         QuietIconButton(Icons.Outlined.ContentCopy, "Copy answer", onCopy)
-        Spacer(Modifier.weight(1f))
-        Row(
-            Modifier.semantics(mergeDescendants = true) { contentDescription = "Answered with ${mode.label} mode" },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(mode.icon, contentDescription = null, tint = colors.textSubtle, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
-            Text(mode.label, style = MaterialTheme.typography.labelMedium, color = colors.textSubtle)
+        // The label takes what the buttons leave and is cut short rather than pushing them out.
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            Row(
+                Modifier.semantics(mergeDescendants = true) { contentDescription = answeredDescription(mode, provider) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(mode.icon, contentDescription = null, tint = colors.textSubtle, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    answeredLabel(mode, provider),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSubtle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

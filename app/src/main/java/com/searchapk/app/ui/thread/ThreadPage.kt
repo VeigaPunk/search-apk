@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -83,11 +84,16 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.searchapk.app.core.Focus
+import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.SearchThread
 import com.searchapk.app.core.Turn
@@ -169,6 +175,8 @@ internal fun ThreadPage(
     draft: String,
     callbacks: ThreadCallbacks,
     snackbarHostState: SnackbarHostState,
+    /** The provider new questions go to; null when none is signed in. */
+    activeProvider: Provider?,
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
 ) {
@@ -178,6 +186,7 @@ internal fun ThreadPage(
     val rows = remember(thread) { pageRows(thread) }
     val lastTurn = thread.turns.lastOrNull()
     val busy = thread.turns.any { it.status == TurnStatus.STREAMING }
+    val notice = followUpNotice(thread, activeProvider)
 
     val lastMode = lastTurn?.mode ?: SearchMode.SEARCH
     val lastFocus = lastTurn?.focus ?: Focus.WEB
@@ -331,6 +340,7 @@ internal fun ThreadPage(
                 onFocusChange = { focus = it },
                 busy = busy,
                 onStop = callbacks.onStop,
+                notice = notice,
             )
         },
         snackbarHost = {
@@ -483,6 +493,7 @@ private fun LazyItemScope.PageRowContent(
         RowKind.STOPPED -> StoppedNote(onRetry = { callbacks.onRetry(turn.id) }, canRetry = !busy, modifier = modifier)
         RowKind.ACTIONS -> TurnActions(
             mode = turn.mode,
+            provider = turn.provider,
             canRewrite = !busy,
             showRewrite = row.lastTurn,
             onShare = { callbacks.onShare(turn) },
@@ -583,39 +594,75 @@ private fun ThreadAskBar(
     onFocusChange: (Focus) -> Unit,
     busy: Boolean,
     onStop: () -> Unit,
+    /** A quiet line above the bar, such as which provider the next question goes to. */
+    notice: String?,
 ) {
     val colors = AppTheme.colors
-    Column(Modifier.fillMaxWidth()) {
-        // Content fades out under the bar instead of ending at a hard edge.
-        Spacer(
-            Modifier
-                .fillMaxWidth()
-                .height(16.dp)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, colors.background))),
-        )
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .background(colors.background)
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-        ) {
-            AskBar(
-                value = value,
-                onValueChange = onValueChange,
-                onSubmit = onSubmit,
-                placeholder = "Ask a follow-up",
-                mode = mode,
-                onModeChange = onModeChange,
-                focus = focus,
-                onFocusChange = onFocusChange,
-                busy = busy,
-                onStop = onStop,
+    val statusBar = WindowInsets.statusBars
+    Layout(
+        content = {
+            // Content fades out under the bar instead of ending at a hard edge.
+            Spacer(
+                Modifier
+                    .fillMaxWidth()
+                    .height(16.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, colors.background))),
             )
+            Box(Modifier.fillMaxWidth().background(colors.background)) {
+                if (notice != null) {
+                    Text(
+                        notice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted,
+                        // Read out when it appears, like ErrorNotice; it stays put across recompositions.
+                        modifier = Modifier
+                            .padding(horizontal = PageMargin)
+                            .padding(bottom = 6.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .background(colors.background)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+            ) {
+                AskBar(
+                    value = value,
+                    onValueChange = onValueChange,
+                    onSubmit = onSubmit,
+                    placeholder = "Ask a follow-up",
+                    mode = mode,
+                    onModeChange = onModeChange,
+                    focus = focus,
+                    onFocusChange = onFocusChange,
+                    busy = busy,
+                    onStop = onStop,
+                )
+            }
+        },
+    ) { measurables, constraints ->
+        // The ask bar is measured first and always whole. The notice comes only when it fits whole
+        // and still leaves room for the top bar and a glimpse of the thread; otherwise it gives way.
+        val loose = constraints.copy(minHeight = 0)
+        val bar = measurables[2].measure(loose)
+        val fade = measurables[0].measure(loose)
+        val room = constraints.maxHeight - bar.height - fade.height - statusBar.getTop(this) - NoticeReserve.roundToPx()
+        val line = measurables[1].measure(loose.copy(maxHeight = Constraints.Infinity)).takeIf { it.height <= room }
+        val height = fade.height + (line?.height ?: 0) + bar.height
+        layout(constraints.maxWidth, height) {
+            fade.place(0, 0)
+            line?.place(0, fade.height)
+            bar.place(0, height - bar.height)
         }
     }
 }
+
+/** Room the follow-up notice leaves above itself: the top bar and a little of the thread. */
+private val NoticeReserve: Dp = 56.dp + 72.dp
 
 @Composable
 private fun JumpToLatest(visible: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {

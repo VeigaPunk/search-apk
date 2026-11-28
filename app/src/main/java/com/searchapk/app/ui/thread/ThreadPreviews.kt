@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.tooling.preview.Preview
 import com.searchapk.app.core.Focus
+import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.SearchThread
 import com.searchapk.app.core.Source
@@ -73,6 +74,7 @@ private fun previewTurn(
     status = status,
     statusMessage = statusMessage,
     error = error,
+    provider = Provider.EXA,
 )
 
 private fun previewThread(vararg turns: Turn) = SearchThread(
@@ -89,10 +91,10 @@ private val NoCallbacks = ThreadCallbacks(
 )
 
 @Composable
-private fun PreviewPage(theme: ThemeMode, thread: SearchThread) {
+private fun PreviewPage(theme: ThemeMode, thread: SearchThread, activeProvider: Provider = Provider.EXA) {
     AppTheme(theme) {
         Surface {
-            ThreadPage(thread, "", NoCallbacks, remember { SnackbarHostState() })
+            ThreadPage(thread, "", NoCallbacks, remember { SnackbarHostState() }, activeProvider)
         }
     }
 }
@@ -113,7 +115,7 @@ private fun ThreadStreamingPreview() {
     )
 }
 
-@Preview(name = "Thread · complete, dark", widthDp = 390, heightDp = 1400)
+@Preview(name = "Thread · complete, dark, next question to another provider", widthDp = 390, heightDp = 1400)
 @Composable
 private fun ThreadCompletePreview() {
     PreviewPage(
@@ -128,6 +130,7 @@ private fun ThreadCompletePreview() {
                 ),
             ),
         ),
+        activeProvider = Provider.PARALLEL,
     )
 }
 

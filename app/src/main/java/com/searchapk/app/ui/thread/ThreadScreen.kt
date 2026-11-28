@@ -42,6 +42,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.searchapk.app.AppContainer
+import com.searchapk.app.core.AuthState
 import com.searchapk.app.core.SearchThread
 import com.searchapk.app.ui.theme.AppTheme
 import kotlinx.coroutines.launch
@@ -57,6 +58,9 @@ fun ThreadScreen(container: AppContainer, threadId: String, onBack: () -> Unit, 
         ThreadViewModel(threadId, container.threads, container.engine, container.appScope, createSavedStateHandle())
     }
     val load by viewModel.thread.collectAsStateWithLifecycle()
+    val auth by container.auth.state.collectAsStateWithLifecycle()
+    // A thread is not tied to a provider: a follow-up goes to the active one.
+    val activeProvider = (auth as? AuthState.SignedIn)?.session?.provider
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val colors = AppTheme.colors
@@ -109,14 +113,14 @@ fun ThreadScreen(container: AppContainer, threadId: String, onBack: () -> Unit, 
         ThreadLoad.Missing -> {
             val retained = lastShown.thread
             if (deleting && retained != null) {
-                ThreadPage(retained, viewModel.draft, callbacks, snackbar)
+                ThreadPage(retained, viewModel.draft, callbacks, snackbar, activeProvider)
             } else {
                 ThreadNotFound(onBack)
             }
         }
         is ThreadLoad.Loaded -> {
             lastShown.thread = state.thread
-            ThreadPage(state.thread, viewModel.draft, callbacks, snackbar)
+            ThreadPage(state.thread, viewModel.draft, callbacks, snackbar, activeProvider)
         }
     }
 }

@@ -36,6 +36,7 @@ internal fun exportParagraphs(thread: SearchThread): List<ExportParagraph> = bui
         val answer = turn.answer.trim()
         if (answer.isNotEmpty()) {
             markdownToExportBlocks(answer).forEach { add(ExportParagraph(listOf(it))) }
+            add(ExportParagraph(listOf(ExportBlock(turn.answerCredit(), ExportStyle.NOTE))))
         } else {
             add(ExportParagraph(listOf(ExportBlock(turn.emptyAnswerNote(), ExportStyle.NOTE))))
         }
@@ -56,6 +57,7 @@ internal fun threadMarkdown(thread: SearchThread): String = buildString {
         append('\n')
         val answer = turn.answer.trim()
         append(answer.ifEmpty { turn.emptyAnswerNote() }).append('\n')
+        if (answer.isNotEmpty()) append('\n').append(turn.answerCredit()).append('\n')
         if (turn.sources.isNotEmpty()) {
             append("\nSources\n\n")
             turn.sources.forEachIndexed { index, source ->
