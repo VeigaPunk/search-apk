@@ -61,8 +61,10 @@ class ThreadEngineImpl internal constructor(
     private val jobs = ConcurrentHashMap<String, Job>()
 
     /**
-     * The run allowed to write each turn, by turn id. A retry hands its turn to a new run; the run it
-     * replaced must not write over it afterwards, not even as STOPPED. Changed with [jobs] under [registration].
+     * The run allowed to write each turn, by turn id: the run of whoever created or last reset the
+     * turn, taken under [writeLock] with that write. A run whose turn was taken over before it
+     * started does not start; one replaced while running must not write over the turn afterwards,
+     * not even as STOPPED. A run is started under [registration], with [jobs].
      */
     private val owners = ConcurrentHashMap<String, Any>()
     private val registration = Any()
@@ -87,6 +89,7 @@ class ThreadEngineImpl internal constructor(
             status = TurnStatus.STREAMING,
             provider = provider,
         )
+        val owner = Any()
         val thread = writeLock.withLock {
             val existing = threadId?.let(::find)
             val updated = if (existing != null) {
@@ -102,9 +105,10 @@ class ThreadEngineImpl internal constructor(
                 )
             }
             threads.upsert(updated)
+            owners[turn.id] = owner
             updated
         }
-        run(thread.id, turn, history = thread.turns.dropLast(1))
+        run(thread.id, turn, history = thread.turns.dropLast(1), owner)
         return thread.id
     }
 
@@ -116,6 +120,7 @@ class ThreadEngineImpl internal constructor(
         jobs[threadId]?.cancelAndJoin()
         // A retry goes to the provider active now, which may not be the one that failed.
         val provider = activeProvider()
+        val owner = Any()
         val (turn, history) = writeLock.withLock {
             val thread = find(threadId) ?: return
             val index = thread.turns.indexOfFirst { it.id == turnId }
@@ -135,16 +140,18 @@ class ThreadEngineImpl internal constructor(
                     updatedAt = clock(),
                 ),
             )
+            // From this reset on the turn is this retry's, whichever retry gets to start its run first.
+            owners[turnId] = owner
             reset to thread.turns.take(index)
         }
-        run(threadId, turn, history)
+        run(threadId, turn, history, owner)
     }
 
-    private fun run(threadId: String, turn: Turn, history: List<Turn>) {
-        val owner = Any()
-        // Two retries of one turn can race past their cancelAndJoin: the run left in [jobs] is the one that owns the turn.
+    private fun run(threadId: String, turn: Turn, history: List<Turn>, owner: Any) {
+        // Two retries of one turn can race past their cancelAndJoin: the one that reset the turn last runs, and the
+        // run left in [jobs] is that one. An earlier retry that gets here later finds its turn taken and stops.
         synchronized(registration) {
-            owners[turn.id] = owner
+            if (owners[turn.id] !== owner) return
             start(threadId, turn, history, owner)
         }
     }

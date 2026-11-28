@@ -16,6 +16,7 @@ import com.searchapk.app.core.Turn
 import com.searchapk.app.core.TurnStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
@@ -495,6 +496,45 @@ class ThreadEngineImplTest {
         assertEquals(listOf(Provider.EXA, Provider.EXA, Provider.BRAVE), backend.requests.map { it.provider })
         val turn = repo.only(id)
         assertEquals(Provider.BRAVE, turn.provider)
+        assertEquals("Brave answer", turn.answer)
+        assertEquals(TurnStatus.COMPLETE, turn.status)
+    }
+
+    @Test
+    fun `of two overlapping retries the one that reset the turn last runs, even when it starts first`() = runTest {
+        val inner = MemoryRepository()
+        var hold: CompletableDeferred<Unit>? = null
+        // Holds an upsert while the engine is in its write lock, when a test has set [hold].
+        val repo = object : ThreadRepository by inner {
+            override suspend fun upsert(thread: SearchThread) {
+                hold?.let {
+                    hold = null
+                    it.await()
+                }
+                inner.upsert(thread)
+            }
+        }
+        val backend = ScriptedBackend()
+            .then { throw SearchException(SearchException.Kind.NETWORK, "No internet connection.") }
+            .then { emit(AnswerEvent.TextDelta("Brave answer")) }
+            .then { emit(AnswerEvent.TextDelta("Exa answer")) }
+        val providers = ArrayDeque(listOf(Provider.EXA, Provider.EXA, Provider.BRAVE))
+        val engine = engine(repo, backend) { providers.removeFirst() }
+        val id = engine.ask(null, "q", SearchMode.SEARCH, Focus.WEB)
+        advanceUntilIdle()
+        val turnId = inner.only(id).id
+
+        val earlierReset = CompletableDeferred<Unit>().also { hold = it }
+        launch { engine.retry(id, turnId) } // to Exa
+        runCurrent() // its reset is held, inside the lock
+        // Waits for the lock and, unconfined, runs as soon as the earlier retry releases it: after the earlier
+        // retry's reset and before its run starts. It resets the turn for Brave and starts its run first.
+        launch(Dispatchers.Unconfined) { engine.retry(id, turnId) }
+        earlierReset.complete(Unit)
+        advanceUntilIdle()
+
+        val turn = inner.only(id)
+        assertEquals("the retry that reset the turn first took it over", Provider.BRAVE, turn.provider)
         assertEquals("Brave answer", turn.answer)
         assertEquals(TurnStatus.COMPLETE, turn.status)
     }
