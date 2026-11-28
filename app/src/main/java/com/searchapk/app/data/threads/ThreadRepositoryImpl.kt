@@ -245,7 +245,9 @@ class ThreadRepositoryImpl internal constructor(
             // The writer waits for the settings; a direct flush before then leaves the write to it.
             if (needsReload || !settings.loaded.value) return@withLock true
             try {
-                val current = settings.settings.value
+                // What is committed now, not the published copy that can lag an edit that has returned.
+                // A failed read fails the save, which is retried: no fallback policy ever decides a write.
+                val current = settings.committed()
                 writeSnapshot(state.value.mapNotNull { it.keptBy(current) })
                 true
             } catch (e: IOException) {

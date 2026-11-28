@@ -96,6 +96,9 @@ class SettingsRepositoryImpl internal constructor(
         }
     }
 
+    /** DataStore's data reflects every edit that has returned; a failed read throws, with no fallback. */
+    override suspend fun committed(): AppSettings = store.data.first().toSettings()
+
     override suspend fun update(transform: (AppSettings) -> AppSettings) {
         store.edit { prefs ->
             val next = transform(prefs.toSettings())

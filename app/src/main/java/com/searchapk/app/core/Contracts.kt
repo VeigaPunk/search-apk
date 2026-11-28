@@ -77,6 +77,13 @@ interface SettingsRepository {
      */
     val loaded: StateFlow<Boolean> get() = ALWAYS_LOADED
 
+    /**
+     * The settings as committed to storage, read now: every [update] that has returned is in them,
+     * even while [settings] still shows an earlier value. Throws IOException when storage cannot be
+     * read; never falls back to the defaults.
+     */
+    suspend fun committed(): AppSettings = settings.value
+
     suspend fun update(transform: (AppSettings) -> AppSettings)
 }
 

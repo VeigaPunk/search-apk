@@ -1,5 +1,7 @@
 package com.searchapk.app.data.threads
 
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
 import com.searchapk.app.core.AppSettings
 import com.searchapk.app.core.Focus
 import com.searchapk.app.core.Provider
@@ -9,13 +11,22 @@ import com.searchapk.app.core.SettingsRepository
 import com.searchapk.app.core.Source
 import com.searchapk.app.core.Turn
 import com.searchapk.app.core.TurnStatus
+import com.searchapk.app.core.savesHistory
+import com.searchapk.app.data.settings.SettingsRepositoryImpl
 import java.io.File
 import java.io.IOException
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -50,11 +61,29 @@ class ThreadRepositoryImplTest {
     /** The default: Brave Search answers are not kept. */
     private val settings = StoredSettings()
 
-    /** Settings as the settings repository reports them; a test sets the value and when it has been read. */
+    /**
+     * Settings as the settings repository reports them; a test sets the value and when it has been read.
+     * [stored] is what storage holds when [settings] lags it (null: [settings] is the store), and the
+     * next [failingReads] reads of storage fail.
+     */
     private class StoredSettings(value: AppSettings = AppSettings(), loaded: Boolean = true) : SettingsRepository {
         override val settings = MutableStateFlow(value)
         override val loaded = MutableStateFlow(loaded)
+        var stored: AppSettings? = null
+        var failingReads = 0
+        override suspend fun committed(): AppSettings {
+            if (failingReads > 0) {
+                failingReads--
+                throw IOException("Injected settings read failure")
+            }
+            return stored ?: settings.value
+        }
         override suspend fun update(transform: (AppSettings) -> AppSettings) = settings.update(transform)
+    }
+
+    /** Never runs what it is given: a coroutine started on it stays where it is. */
+    private class Stalled : CoroutineDispatcher() {
+        override fun dispatch(context: CoroutineContext, block: Runnable) = Unit
     }
 
     /** The writer loop runs on the test scheduler as foreground work, so advanceUntilIdle drives it. */
@@ -491,5 +520,43 @@ class ThreadRepositoryImplTest {
         val reopened = repository()
         advanceUntilIdle()
         assertEquals(listOf(TurnStatus.COMPLETE), reopened.threads.value.single().turns.map { it.status })
+    }
+
+    @Test
+    fun `a save begun after a settings change returned uses the changed setting`() = runBlocking {
+        val disk = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = PreferenceDataStoreFactory.create(scope = disk, produceFile = { File(folder.root, "settings.preferences_pb") })
+            store.edit { it[SettingsRepositoryImpl.UNSAVED_PROVIDERS] = emptySet() } // Brave Search answers kept
+            // The copy of the store into `settings` never runs: the published settings lag every change.
+            val settings = SettingsRepositoryImpl(store, CoroutineScope(SupervisorJob() + Stalled()))
+            val repo = ThreadRepositoryImpl(file, json, settings, disk, writeIntervalMs = 0)
+
+            settings.update { AppSettings() } // Brave Search answers not kept: committed when update returns
+            assertTrue(settings.settings.value.savesHistory(Provider.BRAVE))
+            repo.upsert(thread("b", 1, turn("b1", provider = Provider.BRAVE)))
+            repo.flush()
+
+            assertFalse("a save begun after the change used the old setting", file.readText().contains("b1"))
+        } finally {
+            disk.coroutineContext.job.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `a save whose setting cannot be read waits for it instead of guessing`() = runTest {
+        // Published: Brave Search answers kept. Stored: not kept.
+        val lagging = StoredSettings(AppSettings(unsavedProviders = emptySet())).apply { stored = AppSettings() }
+        val repo = repository(lagging)
+        advanceUntilIdle()
+
+        lagging.failingReads = 1
+        repo.upsert(thread("b", 1, turn("b1", provider = Provider.BRAVE)))
+        runCurrent() // the save cannot read the setting
+        assertFalse("a save used a setting it could not read", file.exists() && file.readText().contains("b1"))
+
+        testScheduler.advanceTimeBy(60_000) // the retry reads it
+        advanceUntilIdle()
+        assertEquals(emptyMap<String, List<String>>(), storedTurnIds())
     }
 }
