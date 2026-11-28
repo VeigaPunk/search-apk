@@ -15,6 +15,7 @@ import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Session
 import com.searchapk.app.core.Source
 import com.searchapk.app.core.Turn
+import com.searchapk.app.ui.thread.Citations
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -35,6 +36,14 @@ import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import okhttp3.OkHttpClient
 import okio.BufferedSink
+import org.intellij.markdown.IElementType
+import org.intellij.markdown.MarkdownElementTypes
+import org.intellij.markdown.ast.ASTNode
+import org.intellij.markdown.ast.getTextInNode
+import org.intellij.markdown.flavours.gfm.GFMElementTypes
+import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
+import org.intellij.markdown.parser.MarkdownParser
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -452,6 +461,58 @@ class BraveBackendTest {
     }
 
     @Test
+    fun digestTurnsAPagesFootnoteIntoTextInsteadOfACitation() = runTest {
+        val (_, text) = digest(
+            askRequest(),
+            webBody(
+                "Efficiency - Energy Education" to
+                    "For example, a car is a very effective form of transportation, since it is able to move people " +
+                    "across long distances and to specific places. However, a car may not transport people very " +
+                    "efficiently because of how it uses fuel.[2]",
+                "How efficient? - IOPSpark" to "Efficiency is the ratio of useful output to input.",
+            ),
+        )
+
+        assertTrue(text, text.contains("\n1. **Efficiency - Energy Education** — For example, "))
+        assertTrue(text, text.contains(" because of how it uses fuel.(2) [1]\n"))
+        assertEquals(listOf(listOf(1), listOf(2)), citationsPerResult(text, sourceCount = 2))
+    }
+
+    @Test
+    fun digestShowsMarkdownFromTitlesAndSnippetsAsPlainText() = runTest {
+        val (_, text) = digest(
+            askRequest(),
+            webBody(
+                "# Photosynthesis [PDF] | **Guide** `v2` _notes_ 5 * 3\\" to
+                    "## Overview [1][3] see [the docs](https://example.org/docs) and *stars* | `x` __init__ snake_case [12]",
+                "Second" to "Plain snippet",
+            ),
+        )
+
+        val lines = text.lines().filter { it.isNotEmpty() }.drop(1)
+        assertEquals(
+            listOf(
+                "1. **# Photosynthesis (PDF) | Guide 'v2' notes 5 * 3** — ## Overview (1)(3) see " +
+                    "(the docs)(https://example.org/docs) and stars | 'x' init snake_case (12) [1]",
+                "2. **Second** — Plain snippet [2]",
+            ),
+            lines,
+        )
+        // Only the digest's own markers are citations, even with more sources than the snippets name.
+        assertEquals(listOf(listOf(1), listOf(2)), citationsPerResult(text, sourceCount = 12))
+        // The renderer's parser sees one bold title and one marker per result, and no other Markdown.
+        val nodes = markdownNodes(text)
+        val interpreted = setOf(
+            MarkdownElementTypes.EMPH, MarkdownElementTypes.CODE_SPAN, MarkdownElementTypes.INLINE_LINK,
+            MarkdownElementTypes.FULL_REFERENCE_LINK, MarkdownElementTypes.IMAGE, MarkdownElementTypes.ATX_1,
+            MarkdownElementTypes.ATX_2, GFMElementTypes.TABLE, GFMElementTypes.STRIKETHROUGH,
+        )
+        assertEquals(emptyList<String>(), nodes.filter { it.first in interpreted }.map { it.second })
+        assertEquals(2, nodes.count { it.first == MarkdownElementTypes.STRONG })
+        assertEquals(listOf("[1]", "[2]"), nodes.filter { it.first == MarkdownElementTypes.SHORT_REFERENCE_LINK }.map { it.second })
+    }
+
+    @Test
     fun answers401WithPlanRefusalReturnsWebDigestWithoutRefreshingKey() = runTest {
         server.enqueue(errorResponse(401, """{"error":{"status":401,"code":"OPTION_NOT_IN_PLAN"}}"""))
         server.enqueue(jsonResponse(webSearchBody))
@@ -775,6 +836,40 @@ class BraveBackendTest {
         val web = server.takeRequest()
         assertEquals("/res/v1/web/search", web.url.encodedPath)
         return web.url.queryParameter("q") to events.filterIsInstance<AnswerEvent.TextDelta>().joinToString("") { it.text }
+    }
+
+    private fun webBody(vararg results: Pair<String, String>): String {
+        val items = JSONArray()
+        results.forEachIndexed { index, (title, description) ->
+            items.put(
+                JSONObject()
+                    .put("type", "search_result")
+                    .put("title", title)
+                    .put("url", "https://example.com/result-${index + 1}")
+                    .put("description", description),
+            )
+        }
+        return JSONObject()
+            .put("type", "search")
+            .put("web", JSONObject().put("type", "search").put("results", items))
+            .toString()
+    }
+
+    /** For each numbered result line of [digest], the sources its citation markers open in the app. */
+    private fun citationsPerResult(digest: String, sourceCount: Int): List<List<Int>> =
+        Citations.linkify(digest, sourceCount).lines()
+            .filter { it.matches(Regex("""\d+\. .*""")) }
+            .map { line -> Regex("""\(citation:(\d+)\)""").findAll(line).map { it.groupValues[1].toInt() }.toList() }
+
+    /** Every node of [markdown] as GitHub-flavoured Markdown parses it, with its text. */
+    private fun markdownNodes(markdown: String): List<Pair<IElementType, String>> {
+        val nodes = mutableListOf<Pair<IElementType, String>>()
+        fun visit(node: ASTNode) {
+            nodes += node.type to node.getTextInNode(markdown).toString()
+            node.children.forEach(::visit)
+        }
+        visit(MarkdownParser(GFMFlavourDescriptor()).buildMarkdownTreeFromString(markdown))
+        return nodes
     }
 
     private fun sseData(vararg payloads: String): String = buildString {

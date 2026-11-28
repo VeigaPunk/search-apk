@@ -252,16 +252,10 @@ class BraveBackend(
         } else {
             val lines = results.mapIndexed { index, source ->
                 val number = index + 1
-                val title = source.title
-                    .replace("[", "")
-                    .replace("]", "")
-                    .replace("*", "")
-                    .trim()
-                    .takeIf { it.isNotEmpty() }
-                    ?: readableTitle(source.url)
+                val title = plainDigestText(source.title).ifEmpty { plainDigestText(readableTitle(source.url)) }
                 buildString {
                     append(number).append(". **").append(title).append("**")
-                    source.snippet?.takeIf { it.isNotEmpty() }?.let { append(" — ").append(it) }
+                    source.snippet?.let(::plainDigestText)?.takeIf { it.isNotEmpty() }?.let { append(" — ").append(it) }
                     append(" [").append(number).append(']')
                 }
             }
@@ -269,6 +263,26 @@ class BraveBackend(
         }
         return builder.toString()
     }
+
+    /**
+     * A result's title or snippet as digest text that Markdown reads as plain words, so the only
+     * citation markers in the digest are the ones it appends: a footnote `[2]` from a page becomes
+     * `(2)`, a link's brackets become parentheses, backticks become apostrophes, and an asterisk or
+     * underscore that could open or close emphasis goes ("5 * 3" and "snake_case" stay). Fields are
+     * single lines inside a list item, so a `#` or a `|` can start neither a heading nor a table and
+     * stays as it is.
+     */
+    private fun plainDigestText(text: String): String = text
+        .replace('[', '(')
+        .replace(']', ')')
+        .replace('`', '\'')
+        .replace(EMPHASIS_ASTERISK, "")
+        .replace(EMPHASIS_UNDERSCORE, "")
+        .replace(WHITESPACE, " ")
+        .trim()
+        // A trailing backslash would escape the `**` that closes the title.
+        .trimEnd('\\')
+        .trim()
 
     private fun parseWebSources(body: String): List<Source> {
         val results = ((parseJsonObject(body)?.get("web") as? JsonObject)?.get("results") as? JsonArray)
@@ -725,6 +739,12 @@ private fun looksLikeWords(stem: String): Boolean {
 private val TITLE_EXTENSION = Regex("(?i)\\.(html?|php|aspx?|shtml)$")
 private val HTML_TAG = Regex("<[^>]+>")
 private val WHITESPACE = Regex("\\s+")
+
+/** An asterisk that is not surrounded by spaces, so Markdown could read it as emphasis. */
+private val EMPHASIS_ASTERISK = Regex("""(?<!\s)\*|\*(?!\s)""")
+
+/** An underscore that is not inside a word, so Markdown could read it as emphasis. */
+private val EMPHASIS_UNDERSCORE = Regex("""(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])""")
 
 private fun JsonObject.string(name: String): String? =
     (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
