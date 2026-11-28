@@ -85,8 +85,11 @@ retry time.
 All threads are held in memory as a `StateFlow`; each snapshot's kept turns are mirrored
 to `filesDir/threads.json` (see the retention rule below). Writes are coalesced, fsynced
 to a temporary file and renamed atomically. A turn still marked `STREAMING` when the
-process died is reloaded as `STOPPED`; a malformed file is quarantined rather than
-overwritten, and a failed write is retried with delay.
+process died is reloaded as `STOPPED`. A file that cannot be read is never overwritten
+and is read again before each write; a file that is damaged is salvaged thread by
+thread, with what cannot be decoded dropped and no raw copy kept. A failed write is
+retried with delay, and every write uses the Save history setting committed at that
+moment.
 
 Each `Turn` records its `provider`; `null` denotes a thread saved before 0.5.0 and is
 treated as an unknown provider, never as the active one. `AskRequest.historyFor`
