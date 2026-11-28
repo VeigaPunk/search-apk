@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,7 +57,6 @@ import com.searchapk.app.AppContainer
 import com.searchapk.app.core.AuthState
 import com.searchapk.app.core.Focus
 import com.searchapk.app.core.Provider
-import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Session
 import com.searchapk.app.core.ThemeMode
@@ -81,23 +82,27 @@ fun HomeScreen(
         .mapNotNull { text -> HomeSuggestions.firstOrNull { it.text == text } }
     var choosingProvider by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
 
     val openThread by rememberUpdatedState(onOpenThread)
     LaunchedEffect(viewModel) { viewModel.openThread.collect { openThread(it) } }
 
-    HomeContent(
-        state = state,
-        query = viewModel.query,
-        auth = auth,
-        suggestions = suggestions,
-        onQueryChange = viewModel::onQueryChange,
-        onSubmit = viewModel::submit,
-        onSuggestion = viewModel::submitSuggestion,
-        onModeChange = viewModel::onModeChange,
-        onFocusChange = viewModel::onFocusChange,
-        onProviders = { choosingProvider = true },
-        onAccount = onOpenSettings,
-    )
+    Box(Modifier.fillMaxSize()) {
+        HomeContent(
+            state = state,
+            query = viewModel.query,
+            auth = auth,
+            suggestions = suggestions,
+            onQueryChange = viewModel::onQueryChange,
+            onSubmit = viewModel::submit,
+            onSuggestion = viewModel::submitSuggestion,
+            onModeChange = viewModel::onModeChange,
+            onFocusChange = viewModel::onFocusChange,
+            onProviders = { choosingProvider = true },
+            onAccount = onOpenSettings,
+        )
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).imePadding().padding(horizontal = 12.dp, vertical = 8.dp))
+    }
 
     val signedIn = auth as? AuthState.SignedIn
     if (choosingProvider && signedIn != null) {
@@ -106,13 +111,7 @@ fun HomeScreen(
             onSwitch = { provider ->
                 choosingProvider = false
                 if (provider != signedIn.session.provider) {
-                    scope.launch {
-                        try {
-                            container.auth.switchTo(provider)
-                        } catch (_: SearchException) {
-                            // Only a provider signed out meanwhile refuses; the pill keeps showing the active one.
-                        }
-                    }
+                    scope.launch { switchProvider(container.auth, provider)?.let { snackbar.showSnackbar(it) } }
                 }
             },
             onSignIn = { provider ->

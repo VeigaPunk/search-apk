@@ -39,8 +39,10 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.searchapk.app.core.AuthRepository
 import com.searchapk.app.core.AuthState
 import com.searchapk.app.core.Provider
+import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.Session
 import com.searchapk.app.core.ThemeMode
 import com.searchapk.app.ui.components.ProviderMark
@@ -48,6 +50,25 @@ import com.searchapk.app.ui.components.ProviderStatus
 import com.searchapk.app.ui.components.providerStatuses
 import com.searchapk.app.ui.settings.sessionLine
 import com.searchapk.app.ui.theme.AppTheme
+
+/**
+ * Makes [provider] active. Returns the one message to show only when that failed and the active
+ * provider is still unchanged; a sheet built before a sign-out then reflects the real state.
+ */
+internal suspend fun switchProvider(auth: AuthRepository, provider: Provider): String? {
+    val before = (auth.state.value as? AuthState.SignedIn)?.session?.provider
+    return try {
+        auth.switchTo(provider)
+        null
+    } catch (e: SearchException) {
+        val after = (auth.state.value as? AuthState.SignedIn)?.session?.provider
+        when {
+            after != before -> null
+            e.kind == SearchException.Kind.UNAUTHORIZED -> "${provider.label} is no longer signed in."
+            else -> e.message ?: "Couldn't switch to ${provider.label}. Try again."
+        }
+    }
+}
 
 /**
  * The active provider in Home's header: its mark, its label (cut short rather than pushing the
