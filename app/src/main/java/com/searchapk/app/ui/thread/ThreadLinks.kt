@@ -79,8 +79,8 @@ internal fun Turn.copyableText(): String = buildString {
     }
 }
 
-/** Question, then [copyableText]. */
-internal fun Turn.shareableText(): String = query.trim() + "\n\n" + copyableText()
+/** Question, then [copyableText], then the AI-and-provider line every answer leaving the app carries. */
+internal fun Turn.shareableText(): String = query.trim() + "\n\n" + copyableText() + "\n\n" + answerCredit()
 
 internal fun SearchThread.shareableText(): String =
     turns.filter { it.answer.isNotBlank() }.joinToString("\n\n———\n\n") { it.shareableText() }

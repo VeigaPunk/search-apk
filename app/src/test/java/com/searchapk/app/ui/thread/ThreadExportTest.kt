@@ -212,6 +212,11 @@ class ThreadExportTest {
 
         assertEquals(fixture.shareableText(), shared)
         assertFalse("Brave says hello." in shared)
+        assertEquals(
+            "every shared answer ends with its AI-and-provider line",
+            fixture.turns.map { it.answerCredit() },
+            shared.split("\n\n———\n\n").map { it.substringAfterLast("\n\n") },
+        )
         assertNull(shareDisabledReason(mixed, AppSettings()))
 
         val braveOnly = fixture.copy(turns = listOf(braveTurn("1", "One.")))
