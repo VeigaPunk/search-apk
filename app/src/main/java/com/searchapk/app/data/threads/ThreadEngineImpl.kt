@@ -60,6 +60,13 @@ class ThreadEngineImpl internal constructor(
 
     private val jobs = ConcurrentHashMap<String, Job>()
 
+    /**
+     * The run allowed to write each turn, by turn id. A retry hands its turn to a new run; the run it
+     * replaced must not write over it afterwards, not even as STOPPED. Changed with [jobs] under [registration].
+     */
+    private val owners = ConcurrentHashMap<String, Any>()
+    private val registration = Any()
+
     /** Serialises read-modify-write of threads so concurrent turns never overwrite each other. */
     private val writeLock = Mutex()
 
@@ -133,8 +140,17 @@ class ThreadEngineImpl internal constructor(
         run(threadId, turn, history)
     }
 
-    @OptIn(DelicateCoroutinesApi::class)
     private fun run(threadId: String, turn: Turn, history: List<Turn>) {
+        val owner = Any()
+        // Two retries of one turn can race past their cancelAndJoin: the run left in [jobs] is the one that owns the turn.
+        synchronized(registration) {
+            owners[turn.id] = owner
+            start(threadId, turn, history, owner)
+        }
+    }
+
+    @OptIn(DelicateCoroutinesApi::class)
+    private fun start(threadId: String, turn: Turn, history: List<Turn>, owner: Any) {
         val buffer = TurnBuffer(turn)
         // ATOMIC: even if stop() lands before the job is dispatched, the body runs and marks the turn STOPPED.
         val job = scope.launch(start = CoroutineStart.ATOMIC) {
@@ -148,7 +164,7 @@ class ThreadEngineImpl internal constructor(
                     }
                     val writer = launch {
                         buffer.changes.filter { it > 0 }.collect {
-                            if (!persist(threadId, buffer.snapshot())) turnJob.cancel(ThreadDeleted())
+                            if (!persist(threadId, buffer.snapshot(), owner)) turnJob.cancel(ThreadDeleted())
                             delay(flushIntervalMs)
                         }
                     }
@@ -159,7 +175,7 @@ class ThreadEngineImpl internal constructor(
                 buffer.snapshot().copy(status = TurnStatus.COMPLETE, statusMessage = null)
             } catch (e: CancellationException) {
                 withContext(NonCancellable) {
-                    persist(threadId, buffer.snapshot().copy(status = TurnStatus.STOPPED, statusMessage = null))
+                    persist(threadId, buffer.snapshot().copy(status = TurnStatus.STOPPED, statusMessage = null), owner)
                 }
                 throw e
             } catch (e: SearchException) {
@@ -168,16 +184,20 @@ class ThreadEngineImpl internal constructor(
                 buffer.snapshot().copy(status = TurnStatus.FAILED, statusMessage = null, error = GENERIC_ERROR)
             }
             // The answer is finished: a stop() arriving now must not leave the turn STREAMING.
-            withContext(NonCancellable) { persist(threadId, final) }
+            withContext(NonCancellable) { persist(threadId, final, owner) }
         }
         // One running turn per thread: two asks (or an ask and a retry) racing past their cancelAndJoin both
         // get here, and the turn that loses the race must not keep streaming where stop() cannot reach it.
         jobs.put(threadId, job)?.cancel()
-        job.invokeOnCompletion { jobs.remove(threadId, job) }
+        job.invokeOnCompletion {
+            jobs.remove(threadId, job)
+            owners.remove(turn.id, owner)
+        }
     }
 
-    /** Replaces the turn in its thread. False when the thread was deleted meanwhile. */
-    private suspend fun persist(threadId: String, turn: Turn): Boolean = writeLock.withLock {
+    /** Replaces the turn in its thread. False when the thread was deleted meanwhile or another run owns the turn. */
+    private suspend fun persist(threadId: String, turn: Turn, owner: Any): Boolean = writeLock.withLock {
+        if (owners[turn.id] !== owner) return false
         val thread = find(threadId) ?: return false
         val index = thread.turns.indexOfFirst { it.id == turn.id }
         if (index < 0) return false

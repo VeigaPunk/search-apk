@@ -14,7 +14,9 @@ import com.searchapk.app.core.Source
 import com.searchapk.app.core.ThreadRepository
 import com.searchapk.app.core.Turn
 import com.searchapk.app.core.TurnStatus
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -32,6 +34,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -92,11 +95,15 @@ class ThreadEngineImplTest {
      * Stand-in for the application scope: runs on the test scheduler as foreground work (so
      * advanceUntilIdle drives it) without tying runTest's completion to answers left running.
      */
-    private fun TestScope.engine(repo: ThreadRepository, backend: SearchBackend) = ThreadEngineImpl(
+    private fun TestScope.engine(
+        repo: ThreadRepository,
+        backend: SearchBackend,
+        activeProvider: suspend () -> Provider? = { active },
+    ) = ThreadEngineImpl(
         repo,
         backend,
         CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
-        activeProvider = { active },
+        activeProvider = activeProvider,
         clock = { testScheduler.currentTime },
         flushIntervalMs = 80,
     )
@@ -451,5 +458,44 @@ class ThreadEngineImplTest {
 
         val statuses = inner.get(id)!!.turns.map { it.query to it.status }
         assertTrue(statuses.toString(), statuses.none { it.second == TurnStatus.STREAMING })
+    }
+
+    @Test
+    fun `of two overlapping retries of one turn the later one's answer stays`() = runTest {
+        val repo = MemoryRepository()
+        val releaseFirstRetry = CompletableDeferred<Unit>()
+        val backend = ScriptedBackend()
+            .then { throw SearchException(SearchException.Kind.NETWORK, "No internet connection.") }
+            .then {
+                try {
+                    emit(AnswerEvent.TextDelta("Exa partial"))
+                    awaitCancellation()
+                } finally {
+                    // The replaced run is slow to wind down: its STOPPED write comes after the other run finished.
+                    withContext(NonCancellable) { releaseFirstRetry.await() }
+                }
+            }
+            .then { emit(AnswerEvent.TextDelta("Brave answer")) }
+        // Looking up the active provider suspends, so both retries get past the running-job check first.
+        val providers = ArrayDeque(listOf(Provider.EXA, Provider.EXA, Provider.BRAVE))
+        val engine = engine(repo, backend) {
+            delay(1)
+            providers.removeFirst()
+        }
+        val id = engine.ask(null, "q", SearchMode.SEARCH, Focus.WEB)
+        advanceUntilIdle()
+        val turnId = repo.only(id).id
+
+        launch { engine.retry(id, turnId) }
+        launch { engine.retry(id, turnId) }
+        advanceUntilIdle()
+        releaseFirstRetry.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf(Provider.EXA, Provider.EXA, Provider.BRAVE), backend.requests.map { it.provider })
+        val turn = repo.only(id)
+        assertEquals(Provider.BRAVE, turn.provider)
+        assertEquals("Brave answer", turn.answer)
+        assertEquals(TurnStatus.COMPLETE, turn.status)
     }
 }
