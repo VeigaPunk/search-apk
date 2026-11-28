@@ -599,15 +599,7 @@ class BraveBackend(
     /** Removes HTML tags and decodes the entities Brave emits; null when nothing readable is left. */
     private fun clean(value: String?): String? {
         if (value.isNullOrBlank()) return null
-        return value
-            .replace(HTML_TAG, " ")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .replace("&#x27;", "'")
-            .replace("&nbsp;", " ")
-            .replace("&amp;", "&")
+        return decodeHtmlEntities(value.replace(HTML_TAG, " "))
             .replace(WHITESPACE, " ")
             .trim()
             .takeIf { it.isNotEmpty() }
@@ -752,6 +744,37 @@ private fun looksLikeWords(stem: String): Boolean {
 private val TITLE_EXTENSION = Regex("(?i)\\.(html?|php|aspx?|shtml)$")
 private val HTML_TAG = Regex("<[^>]+>")
 private val WHITESPACE = Regex("\\s+")
+private val HTML_ENTITY = Regex("&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,9});")
+
+/** The named entities search results use in titles and snippets; `nbsp` becomes a plain space. */
+private val NAMED_ENTITIES: Map<String, String> = mapOf(
+    "amp" to "&", "lt" to "<", "gt" to ">", "quot" to "\"", "apos" to "'", "nbsp" to " ",
+    "ndash" to "–", "mdash" to "—", "hellip" to "…", "middot" to "·", "bull" to "•",
+    "lsquo" to "‘", "rsquo" to "’", "ldquo" to "“", "rdquo" to "”", "laquo" to "«", "raquo" to "»",
+    "copy" to "©", "reg" to "®", "trade" to "™", "deg" to "°", "euro" to "€", "pound" to "£",
+    "times" to "×", "eacute" to "é",
+)
+
+/**
+ * Decodes named and numeric HTML entities in one pass, so `&amp;lt;` becomes `&lt;` and no
+ * further. An entity that is unknown or names no character stays as written.
+ */
+internal fun decodeHtmlEntities(text: String): String = HTML_ENTITY.replace(text) { match ->
+    val name = match.groupValues[1]
+    when {
+        name.startsWith("#x") || name.startsWith("#X") -> codePointText(name.drop(2).toIntOrNull(16))
+        name.startsWith("#") -> codePointText(name.drop(1).toIntOrNull())
+        else -> NAMED_ENTITIES[name]
+    } ?: match.value
+}
+
+/** The character for [codePoint]; null for a control character, a surrogate or a value outside Unicode. */
+private fun codePointText(codePoint: Int?): String? {
+    if (codePoint == null || !Character.isValidCodePoint(codePoint)) return null
+    if (codePoint == 0xA0) return " "
+    if (codePoint in 0xD800..0xDFFF || Character.isISOControl(codePoint)) return null
+    return String(Character.toChars(codePoint))
+}
 
 /** Unicode white space: on the JVM `\s` alone matches only ASCII spaces. */
 private val QUERY_SPACE = Regex("[\\s\\p{Z}\\u0085]+")
