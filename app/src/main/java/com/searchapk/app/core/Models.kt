@@ -106,6 +106,11 @@ data class Turn(
     val statusMessage: String? = null,
     /** User-facing message when status is FAILED. */
     val error: String? = null,
+    /**
+     * The provider this turn was sent to. Null for a turn stored before this was recorded: such a
+     * turn counts as answered by an unknown provider, never as the active one's.
+     */
+    val provider: Provider? = null,
 )
 
 @Serializable
