@@ -116,6 +116,12 @@ class AuthRepositoryImpl internal constructor(
     /** How often each provider (by ordinal) was signed out: a sign-in that began before the latest one stores nothing. */
     private val signOuts = AtomicIntegerArray(Provider.entries.size)
 
+    /**
+     * Guarded by [writeLock]: for each provider (by ordinal), the [SignInTicket.generation] of the
+     * sign-in that stored its session. A session restored at start counts as begun before every sign-out.
+     */
+    private val sessionGenerations = IntArray(Provider.entries.size)
+
     private val restored: Job = scope.launch(io) {
         // A record that cannot be read at all means starting signed out, never a crash at launch.
         record = runCatching { store.load() }.getOrElse { AuthRecord() }
@@ -135,7 +141,7 @@ class AuthRepositoryImpl internal constructor(
         restored.join()
         keys.validate(provider, trimmed)
         var replaced: StoredTokens? = null
-        update {
+        update(signedIn = ticket) {
             // Signed out of this provider while its key was being checked: the sign-out stands.
             if (!ticket.isValid) throw cancelled()
             replaced = it.sessions[provider]?.tokens
@@ -278,7 +284,7 @@ class AuthRepositoryImpl internal constructor(
             return coroutineScope {
                 val poller = launch {
                     val outcome = try {
-                        Result.success(pollUntilAnswered(config, pending, browser))
+                        Result.success(pollUntilAnswered(config, pending, browser, ticket))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: SearchException) {
@@ -311,6 +317,7 @@ class AuthRepositoryImpl internal constructor(
         config: OAuthConfig,
         pending: PendingDeviceAuthorization,
         browser: BrowserSession,
+        ticket: SignInTicket,
     ): Session.Account {
         val returns = Channel<Unit>(Channel.CONFLATED)
         val tokens = coroutineScope {
@@ -326,7 +333,7 @@ class AuthRepositoryImpl internal constructor(
                 watcher.cancel()
             }
         }
-        return finishDevice(pending, tokens).also { browser.returnToApp() }
+        return finishDevice(pending, tokens, ticket).also { browser.returnToApp() }
     }
 
     private suspend fun awaitApproval(
@@ -397,21 +404,14 @@ class AuthRepositoryImpl internal constructor(
     }
 
     /** Stores the session [tokens] open next to the others, unless [pending] was dropped or replaced meanwhile. */
-    private suspend fun finishDevice(pending: PendingDeviceAuthorization, tokens: TokenResponse): Session.Account {
+    private suspend fun finishDevice(pending: PendingDeviceAuthorization, tokens: TokenResponse, ticket: SignInTicket): Session.Account {
         val stored = accountTokens(pending.provider, tokens, pending.clientId, pending.tokenEndpoint, pending.revocationEndpoint)
-        var applied = false
-        var replaced: StoredTokens? = null
-        val saved = update { current ->
-            if (current.device != pending) {
-                current
-            } else {
-                applied = true
-                replaced = current.sessions[pending.provider]?.tokens
-                current.signedIn(StoredSession(tokens = stored, profile = TokenClaims.profile(json, tokens)))
-                    .copy(pending = null, device = null)
-            }
+        val (saved, replaced) = writeLock.withLock {
+            if (record.device != pending) throw cancelled()
+            val replaced = record.sessions[pending.provider]?.tokens
+            val session = StoredSession(tokens = stored, profile = TokenClaims.profile(json, tokens))
+            saveLocked(record.signedIn(session).copy(pending = null, device = null), signedIn = ticket) to replaced
         }
-        if (!applied) throw cancelled()
         revoke(replaced)
         return accountOf(saved, pending.provider)
     }
@@ -431,7 +431,7 @@ class AuthRepositoryImpl internal constructor(
                 if (index > 0) delay(pending.intervalMs)
                 val answer = pollDevice(config, pending)
                 if (answer is DevicePoll.Approved) {
-                    finishDevice(pending, answer.tokens)
+                    finishDevice(pending, answer.tokens, restoredTicket(pending.provider))
                     return
                 }
             }
@@ -476,18 +476,19 @@ class AuthRepositoryImpl internal constructor(
             var waiting: Attempt? = null
             var provider: Provider? = null
             val outcome = try {
-                val pending = writeLock.withLock {
+                val (pending, ticket) = writeLock.withLock {
                     val request = record.pending?.takeIf { it.state == params.state } ?: return@launch
                     if (exchangingState == request.state) return@launch
                     exchangingState = request.state
                     provider = request.provider
-                    waiting = attempt.get()?.takeIf { it.redirectState == request.state && !it.result.isCompleted }
+                    val owner = attempt.get()?.takeIf { it.redirectState == request.state }
+                    waiting = owner?.takeIf { !it.result.isCompleted }
                     if (waiting == null) _redirect.value = RedirectState.InProgress(request.provider)
                     waiting?.redirected?.complete(Unit)
-                    request
+                    request to (owner?.ticket ?: restoredTicket(request.provider))
                 }
                 try {
-                    Result.success(completeAuthorization(pending, params))
+                    Result.success(completeAuthorization(pending, params, ticket))
                 } finally {
                     withContext(NonCancellable) { dropPending(pending.state) }
                 }
@@ -521,19 +522,22 @@ class AuthRepositoryImpl internal constructor(
     }
 
     override suspend fun signOut(provider: Provider) {
-        // Ends every sign-in to this provider begun so far, whatever stage it is at; one begun later is unaffected.
-        signOuts.incrementAndGet(provider.ordinal)
+        // Ends every sign-in to this provider begun before this call, whatever stage it is at, and
+        // removes what those stored. One begun later is unaffected, even when it finishes first.
+        val generation = signOuts.incrementAndGet(provider.ordinal)
         restored.join()
         var tokens: StoredTokens? = null
         update { current ->
-            tokens = current.sessions[provider]?.tokens
+            val live = attempt.get()?.takeIf { it.ticket.provider == provider }
             // The sign-in waiting for this provider's page ends as cancelled and cleans up after itself.
-            attempt.get()?.takeIf { it.ticket.provider == provider && !it.ticket.isValid }
-                ?.result?.completeExceptionally(cancelled())
-            // A sign-in to this provider still under way would sign it back in.
-            current.signedOut(provider).copy(
-                pending = current.pending?.takeUnless { it.provider == provider },
-                device = current.device?.takeUnless { it.provider == provider },
+            live?.takeIf { it.ticket.generation < generation }?.result?.completeExceptionally(cancelled())
+            val later = live?.takeIf { it.ticket.generation >= generation }
+            val keepSession = sessionGenerations[provider.ordinal] >= generation
+            tokens = current.sessions[provider]?.tokens?.takeUnless { keepSession }
+            // An earlier sign-in to this provider still under way would sign it back in.
+            (if (keepSession) current else current.signedOut(provider)).copy(
+                pending = current.pending?.takeUnless { it.provider == provider && it.state != later?.redirectState },
+                device = current.device?.takeUnless { it.provider == provider && (later == null || later.redirectState != null) },
             )
         }
         // Only this provider's sign-in progress or failure goes; another provider's stays on screen.
@@ -635,7 +639,7 @@ class AuthRepositoryImpl internal constructor(
         return renewed.bearer()
     }
 
-    private suspend fun completeAuthorization(pending: PendingAuthorization, params: RedirectParams): Session.Account {
+    private suspend fun completeAuthorization(pending: PendingAuthorization, params: RedirectParams, ticket: SignInTicket): Session.Account {
         val provider = pending.provider
         params.error?.let { error ->
             if (error == "access_denied") throw accessDenied(provider)
@@ -665,7 +669,7 @@ class AuthRepositoryImpl internal constructor(
             if (record.pending != pending) throw cancelled()
             val replaced = record.sessions[provider]?.tokens
             val session = StoredSession(tokens = tokens, profile = TokenClaims.profile(json, response))
-            saveLocked(record.signedIn(session).copy(pending = null, device = null)) to replaced
+            saveLocked(record.signedIn(session).copy(pending = null, device = null), signedIn = ticket) to replaced
         }
         revoke(replaced)
         return accountOf(saved, provider)
@@ -738,13 +742,15 @@ class AuthRepositoryImpl internal constructor(
      * Persists `transform(record)` and then publishes it in memory and in [state]. Once the save has
      * started, a cancelled caller no longer stops either: memory and [state] always match the store.
      */
-    private suspend fun update(transform: (AuthRecord) -> AuthRecord): AuthRecord = writeLock.withLock {
-        saveLocked(transform(record))
-    }
+    private suspend fun update(signedIn: SignInTicket? = null, transform: (AuthRecord) -> AuthRecord): AuthRecord =
+        writeLock.withLock { saveLocked(transform(record), signedIn) }
 
-    /** Called only under [writeLock], so [state] follows the saves in their order. */
-    private suspend fun saveLocked(next: AuthRecord): AuthRecord {
-        if (next == record) return next
+    /**
+     * Called only under [writeLock], so [state] follows the saves in their order. [signedIn] is the
+     * sign-in whose session [next] stores, if any: a sign-out requested before it began leaves that session.
+     */
+    private suspend fun saveLocked(next: AuthRecord, signedIn: SignInTicket? = null): AuthRecord {
+        if (next == record) return next.also { signedIn?.let(::ownSession) }
         // Saving and publishing are one step: a caller cancelled while the store writes must not
         // leave memory on the record the store no longer holds, nor hear of a storage failure.
         withContext(NonCancellable) {
@@ -755,8 +761,14 @@ class AuthRepositoryImpl internal constructor(
             }
             record = next
             _state.value = next.toState()
+            signedIn?.let(::ownSession)
         }
         return next
+    }
+
+    /** Under [writeLock]: [ticket]'s provider's stored session is now the one [ticket]'s sign-in stored. */
+    private fun ownSession(ticket: SignInTicket) {
+        sessionGenerations[ticket.provider.ordinal] = ticket.generation
     }
 
     private fun oauthConfig(provider: Provider): OAuthConfig = oauthConfigs[provider]
@@ -832,13 +844,17 @@ class AuthRepositoryImpl internal constructor(
         "${provider.label} couldn't finish signing you in (${e.description ?: e.error}). Try again.",
     )
 
-    /** Taken when a sign-in to [provider] begins; a later sign-out of [provider] makes it invalid. */
-    private inner class SignInTicket(val provider: Provider) {
-        private val signOutsSeen = signOuts.get(provider.ordinal)
-
+    /**
+     * Taken when a sign-in to [provider] begins; a later sign-out of [provider] makes it invalid.
+     * [generation] is how often [provider] had been signed out by then.
+     */
+    private inner class SignInTicket(val provider: Provider, val generation: Int = signOuts.get(provider.ordinal)) {
         /** False once [provider] has been signed out since this sign-in began. */
-        val isValid: Boolean get() = signOuts.get(provider.ordinal) == signOutsSeen
+        val isValid: Boolean get() = signOuts.get(provider.ordinal) == generation
     }
+
+    /** The ticket of a sign-in an earlier process stored: begun before every sign-out of this one. */
+    private fun restoredTicket(provider: Provider) = SignInTicket(provider, generation = 0)
 
     /**
      * One sign-in attempt; [redirectState] identifies its browser callback, or is null for polling.

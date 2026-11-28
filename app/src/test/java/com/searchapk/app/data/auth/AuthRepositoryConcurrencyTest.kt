@@ -6,11 +6,15 @@ import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.Session
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -23,6 +27,7 @@ import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -296,5 +301,88 @@ class AuthRepositoryConcurrencyTest {
         // A's late answer is dropped.
         assertEquals(SearchException.Kind.UNAUTHORIZED, old.await().kind())
         assertEquals("renewed", store.record.sessions.getValue(Provider.EXA).tokens?.accessToken)
+    }
+
+    /** A store whose first load waits until the test lets it through: the start-up restore is held. */
+    private class HeldRestore(initial: AuthRecord) : AuthStore {
+        val disk = InMemoryAuthStore(initial)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+
+        override fun load(): AuthRecord {
+            entered.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+            return disk.load()
+        }
+
+        override fun save(record: AuthRecord) = disk.save(record)
+    }
+
+    /** Runs what is dispatched to it only when the test asks: a coroutine held between two steps. */
+    private class HeldDispatcher : CoroutineDispatcher() {
+        private val work = LinkedBlockingQueue<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            work.add(block)
+        }
+
+        fun runUntilDone(job: Job) {
+            while (!job.isCompleted) checkNotNull(work.poll(5, TimeUnit.SECONDS)) { "nothing left to run" }.run()
+        }
+    }
+
+    @Test
+    fun aKeyEnteredAfterASignOutWasRequestedSurvivesItEvenWhenStoredFirst() = runBlocking {
+        val newerKey = "BSA-brave-key-newer-0123456789"
+        brave.validKeys = setOf(braveKey, newerKey)
+        val store = HeldRestore(signedInWithKeys(Provider.BRAVE))
+        val auth = repo(store)
+        check(store.entered.await(5, TimeUnit.SECONDS))
+        val held = HeldDispatcher()
+
+        // The sign-out is requested, then waits for the stored record; the key is entered after it.
+        val signOut = async(held, start = CoroutineStart.UNDISPATCHED) { auth.signOut(Provider.BRAVE) }
+        val signIn = async(start = CoroutineStart.UNDISPATCHED) { auth.signInWithApiKey(Provider.BRAVE, newerKey) }
+        store.release.countDown()
+        val session = signIn.await()
+        held.runUntilDone(signOut)
+        signOut.await()
+
+        assertEquals("the key entered after the sign-out must stay", StoredApiKey(Provider.BRAVE, newerKey), store.disk.record.sessions[Provider.BRAVE]?.apiKey)
+        assertEquals(AuthState.SignedIn(session), auth.state.value)
+        assertEquals(Credential.ApiKey(Provider.BRAVE, newerKey), auth.credential())
+    }
+
+    @Test
+    fun anAccountSignInBegunAfterASignOutWasRequestedSurvivesIt() = runBlocking {
+        val store = HeldRestore(AuthRecord(sessions = mapOf(Provider.EXA to StoredSession(tokens = exaTokens())), active = Provider.EXA))
+        val auth = repo(store)
+        check(store.entered.await(5, TimeUnit.SECONDS))
+        val held = HeldDispatcher()
+        val browser = FakeBrowser()
+
+        val signOut = async(held, start = CoroutineStart.UNDISPATCHED) { auth.signOut(Provider.EXA) }
+        val signIn = async(start = CoroutineStart.UNDISPATCHED) { runCatching { auth.authorize(Provider.EXA, browser) } }
+        try {
+            store.release.countDown()
+            val state = browser.opened.await().toHttpUrl().queryParameter("state")
+            // The later sign-in waits for its page when the earlier sign-out is stored.
+            held.runUntilDone(signOut)
+            signOut.await()
+
+            assertNull("the session from before the sign-out goes", store.disk.record.sessions[Provider.EXA])
+            assertNotNull("the later sign-in's request must stay", store.disk.record.pending)
+            assertFalse("the later sign-in keeps waiting", signIn.isCompleted)
+
+            auth.handleRedirect("com.searchapk.app:/oauth2redirect?code=code-1&state=$state")
+            val session = withTimeout(5_000) { signIn.await() }.getOrThrow()
+            assertEquals(AuthState.SignedIn(session), auth.state.value)
+            assertEquals("access-1", store.disk.record.sessions[Provider.EXA]?.tokens?.accessToken)
+            // The session the sign-out removed is still offered for revocation.
+            withTimeout(5_000) { revoked.await() }
+            assertEquals("refresh-0", exa.requestsTo("/oauth/revoke").single().form()["token"])
+        } finally {
+            signIn.cancel()
+        }
     }
 }
