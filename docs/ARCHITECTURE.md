@@ -82,11 +82,11 @@ retry time.
 
 ## Thread storage and history
 
-All threads are held in memory as a `StateFlow` and mirrored to
-`filesDir/threads.json`. Writes are coalesced, fsynced to a temporary file and renamed
-atomically. A turn still marked `STREAMING` when the process died is reloaded as
-`STOPPED`; a malformed file is quarantined rather than overwritten, and a failed write
-is retried with delay.
+All threads are held in memory as a `StateFlow`; each snapshot's kept turns are mirrored
+to `filesDir/threads.json` (see the retention rule below). Writes are coalesced, fsynced
+to a temporary file and renamed atomically. A turn still marked `STREAMING` when the
+process died is reloaded as `STOPPED`; a malformed file is quarantined rather than
+overwritten, and a failed write is retried with delay.
 
 Each `Turn` records its `provider`; `null` denotes a thread saved before 0.5.0 and is
 treated as an unknown provider, never as the active one. `AskRequest.historyFor`

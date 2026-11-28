@@ -96,10 +96,9 @@ combination is not covered by that public documentation:
 All requests use `x-api-key` at `https://api.exa.ai`:
 
 - `POST /answer` with `stream: true`, parsed as SSE. Modes select models `exa-fast`,
-  `exa`, `exa-pro` and `exa-research`. Focus is expressed in `systemPrompt`; the same
-  prompt requests clear Markdown, supporting citations supplied separately and the
-  answer in the latest question's language. A separate non-streaming `/answer` request
-  with an `outputSchema` asks for related questions.
+  `exa`, `exa-pro` and `exa-research`. Focus and the answer-language instruction go in
+  `systemPrompt`; citation metadata arrives separately from the Markdown text. A second,
+  non-streaming `/answer` request with an `outputSchema` asks for related questions.
 - `POST /search` with `category: "news"`, `numResults: 20` and
   `startPublishedDate` three 24-hour days before the current instant for Discover.
 
@@ -119,8 +118,8 @@ Answers use `POST /v1/responses` streamed over SSE with model `parallel` and
 source-preference hint. Academic and Social additionally set the `web_search` tool's
 `filters.allowed_domains` to the domain lists in `ParallelBackend.kt`; News and Code
 remain prompt-only. `web_search_call.search` actions become progress lines and
-`open_page` actions add sources. `url_citation` annotations become `[n]` citation
-chips in first-appearance order, with uncited read pages appended to the sources.
+`open_page` actions add sources. `url_citation` annotations become `[n]` markers at
+citation ends, numbered in text order, with uncited read pages appended to sources.
 
 Once the answer stream is accepted, one extra low-effort Responses request asks for
 three follow-up questions using a JSON schema. That request is already spent if the

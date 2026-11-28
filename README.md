@@ -3,8 +3,8 @@
 An independent Android app for asking [Exa](https://exa.ai),
 [Parallel](https://parallel.ai) and [Brave Search](https://brave.com/search/api/)
 questions and getting cited answers from live web results. You bring your own account
-or API key, follow up in the same thread, browse Discover, and keep or export your
-answers. The Android package is `com.searchapk.app`; its launcher label is **Search**.
+or API key, follow up in the same thread, browse Discover, and choose what is kept or
+exported. The Android package is `com.searchapk.app`; its launcher label is **Search**.
 
 <p>
   <img src="docs/screenshots/sign-in-parallel.png" alt="Sign-in screen with the provider picker" width="24%">
@@ -92,9 +92,9 @@ particular use compliant. See [privacy details](SECURITY.md) and
 
 ## Check a download
 
-The release certificate's SHA-256 fingerprint is
-`15e8f8b1bdc371e479333347733b96319352445f78958aa7675196f9729ed252`. With Android SDK
-Build Tools installed, run:
+With Android SDK Build Tools installed, check that the signer reports release
+certificate SHA-256
+`15e8f8b1bdc371e479333347733b96319352445f78958aa7675196f9729ed252`:
 
 ```sh
 apksigner verify --print-certs search-apk.apk

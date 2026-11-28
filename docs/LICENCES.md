@@ -30,7 +30,8 @@ app under **Settings → Open-source licences** and kept in
   [Unicode's IDNA data](https://www.unicode.org/Public/idna/15.1.0/IdnaMappingTable.txt)
   and its terms are the [Unicode licence](https://www.unicode.org/license.txt).
 
-The in-app licence sheet presents eight entries, in this order:
+The in-app licence sheet presents eight collapsed entries, each opening in place, in
+this order:
 
 | Title | Summary | Asset |
 | --- | --- | --- |
