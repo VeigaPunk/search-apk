@@ -509,7 +509,7 @@ private fun ProviderRow(
                 .heightIn(min = 56.dp)
                 .then(
                     if (session != null) {
-                        Modifier.selectable(selected = active, role = Role.RadioButton, onClickLabel = "Search with ${status.provider.label}", onClick = onSelect)
+                        Modifier.selectable(selected = active, role = Role.RadioButton, onClick = onSelect)
                     } else {
                         Modifier.clickable(role = Role.Button, onClickLabel = "Sign in to ${status.provider.label}", onClick = onSignIn)
                     },
