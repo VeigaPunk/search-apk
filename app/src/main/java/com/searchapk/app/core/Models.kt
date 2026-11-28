@@ -3,8 +3,8 @@ package com.searchapk.app.core
 import kotlinx.serialization.Serializable
 
 /**
- * A search and answer provider the user can sign in to. One provider is active at a time: the one
- * the stored session belongs to.
+ * A search and answer provider the user can sign in to. Several can be signed in at once, each
+ * with one session; one of them is active: the one new questions go to.
  */
 @Serializable
 enum class Provider(
@@ -41,7 +41,12 @@ sealed interface Session {
 sealed interface AuthState {
     data object Loading : AuthState
     data object SignedOut : AuthState
-    data class SignedIn(val session: Session) : AuthState
+
+    /**
+     * [sessions] has one session per signed-in provider, in [Provider] order. [session] is the
+     * active provider's and is always one of them.
+     */
+    data class SignedIn(val session: Session, val sessions: List<Session> = listOf(session)) : AuthState
 }
 
 /** What a backend attaches to a request. [provider] says whose credential it is. */

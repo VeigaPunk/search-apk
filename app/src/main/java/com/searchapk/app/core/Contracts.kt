@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 interface AuthRepository {
-    /** Starts as Loading, then SignedOut or SignedIn once the stored session is restored. */
+    /** Starts as Loading, then SignedOut or SignedIn once the stored sessions are restored. */
     val state: StateFlow<AuthState>
 
     /**
@@ -14,27 +14,55 @@ interface AuthRepository {
      * (suspends until the redirect is handled or the user backs out, SearchException CANCELLED),
      * or the device authorization grant (suspends until the user approves or the code expires;
      * cancel the caller to stop waiting). Throws SearchException(UNKNOWN) for a provider
-     * without [Provider.supportsAccountSignIn].
+     * without [Provider.supportsAccountSignIn]. On success the session replaces any earlier
+     * session of [provider], the other providers stay signed in, and [provider] becomes active.
      */
     suspend fun signInWithAccount(provider: Provider, activity: Activity): Session.Account
 
-    /** Validates the key against [provider]'s API, then stores it. Throws SearchException(UNAUTHORIZED) for a bad key. */
+    /**
+     * Validates the key against [provider]'s API, then stores it. Throws
+     * SearchException(UNAUTHORIZED) for a bad key. On success the session replaces any earlier
+     * session of [provider], the other providers stay signed in, and [provider] becomes active.
+     */
     suspend fun signInWithApiKey(provider: Provider, key: String): Session.ApiKey
 
-    /** Clears stored credentials (revoking the OAuth refresh token best-effort where the provider supports it). */
+    /**
+     * Makes [provider] the active one: new questions and Discover go to it. Requests already
+     * running keep the provider they started with. Throws SearchException(UNAUTHORIZED) when
+     * [provider] is not signed in.
+     */
+    suspend fun switchTo(provider: Provider): Unit = throw UnsupportedOperationException()
+
+    /**
+     * Signs out of [provider] only (revoking its OAuth refresh token best-effort where the
+     * provider supports it). When it was the active one, the first provider still signed in, in
+     * [Provider] order, becomes active; when none is left the state is SignedOut.
+     */
+    suspend fun signOut(provider: Provider): Unit = signOut()
+
+    /** Signs out of the active provider. */
     suspend fun signOut()
 
     /**
-     * Credential for a network call. Refreshes an expired OAuth access token;
-     * forceRefresh = true refreshes even a fresh one. Throws SearchException(UNAUTHORIZED) when
-     * signed out or when the refresh fails (and moves state to SignedOut).
+     * The active provider's credential, for choosing where a new request goes. Refreshes an
+     * expired OAuth access token; forceRefresh = true refreshes even a fresh one. Throws
+     * SearchException(UNAUTHORIZED) when signed out or when the refresh fails.
      */
     suspend fun credential(forceRefresh: Boolean = false): Credential
 
     /**
-     * Credential to retry with after the server refused [rejected] (a 401). Refreshes only while
-     * [rejected] is still the stored credential: when another caller has already replaced it, the
-     * current one is returned, so a late 401 for an old token does not refresh (and rotate) again.
+     * [provider]'s credential whether or not it is the active one, so a request keeps its
+     * provider when the user switches while it runs. Throws SearchException(UNAUTHORIZED) when
+     * [provider] is not signed in, or when its refresh fails; a failed refresh signs out that
+     * provider only.
+     */
+    suspend fun credential(provider: Provider, forceRefresh: Boolean = false): Credential = credential(forceRefresh)
+
+    /**
+     * Credential to retry with after the server refused [rejected] (a 401): the one of
+     * [rejected]'s provider. Refreshes only while [rejected] is still that provider's stored
+     * credential: when another caller has already replaced it, the current one is returned, so a
+     * late 401 for an old token does not refresh (and rotate) again.
      */
     suspend fun credential(rejected: Credential): Credential = credential(forceRefresh = true)
 }
