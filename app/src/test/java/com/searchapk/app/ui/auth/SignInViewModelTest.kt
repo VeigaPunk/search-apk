@@ -52,8 +52,8 @@ class SignInViewModelTest {
         var gate = CompletableDeferred<Unit>().apply { complete(Unit) }
         var failure: SearchException? = null
         var accountCancelled = false
-
-        override val state: StateFlow<AuthState> = MutableStateFlow(AuthState.SignedOut)
+        val mutableState = MutableStateFlow<AuthState>(AuthState.SignedOut)
+        override val state: StateFlow<AuthState> = mutableState
 
         override suspend fun signInWithAccount(provider: Provider, activity: Activity): Session.Account {
             accountCalls += provider
@@ -116,6 +116,24 @@ class SignInViewModelTest {
             auth.failure = null
             vm.signInWithAccount(activity, SignInMethod.ACCOUNT)
             assertEquals(Provider.PARALLEL, awaitItem())
+        }
+    }
+
+    @Test
+    fun `a sign-in the repository finishes after process death leaves once, an earlier session does not`() = runTest {
+        val brave = Session.ApiKey(Provider.BRAVE, "••••3b2a")
+        auth.mutableState.value = AuthState.SignedIn(brave)
+        val saved = SavedStateHandle(mapOf("provider" to Provider.EXA.name))
+        SignInViewModel(auth, saved)
+
+        // The process dies with Exa's page open; the screen comes back from its saved state.
+        val restored = SignInViewModel(auth, saved)
+        restored.signedIn.test {
+            expectNoEvents()
+            val exa = Session.Account(Provider.EXA, null, null, null)
+            auth.mutableState.value = AuthState.SignedIn(exa, listOf(exa, brave))
+            assertEquals(Provider.EXA, awaitItem())
+            expectNoEvents()
         }
     }
 

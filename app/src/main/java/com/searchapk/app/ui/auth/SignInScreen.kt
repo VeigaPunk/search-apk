@@ -113,6 +113,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.searchapk.app.AppContainer
 import com.searchapk.app.R
 import com.searchapk.app.core.AuthRepository
+import com.searchapk.app.core.AuthState
 import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.ThemeMode
@@ -132,10 +133,15 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 
 private const val PROVIDER_KEY = "provider"
+
+/** Providers signed in when the screen first opened; saved so a restarted process can compare. */
+private const val SIGNED_IN_BEFORE_KEY = "signed_in_before"
 
 /** Which sign-in is running; drives the spinner placement and disables the other routes. */
 internal enum class SignInMethod { GOOGLE, EMAIL, ACCOUNT, API_KEY }
@@ -204,11 +210,22 @@ internal class SignInViewModel(
 
     private val completed = Channel<Provider>(Channel.BUFFERED)
 
+    /** Names of the providers signed in when this screen first opened (not secrets). */
+    private val signedInBefore: Set<String> = saved.get<ArrayList<String>>(SIGNED_IN_BEFORE_KEY)?.toSet()
+        ?: signedInProviders(auth.state.value).also { saved[SIGNED_IN_BEFORE_KEY] = ArrayList(it) }
+
     /**
-     * The provider of each sign-in started here that succeeded, delivered once. The add-provider
-     * screen leaves on it; the signed-out screen needs nothing, the app's sign-in replaces it.
+     * The provider of each sign-in that succeeded while this screen was open: one started here, or
+     * one the repository finished after the process was killed with its page open (a provider
+     * signed in now that was not when the screen first opened). The add-provider screen leaves on
+     * it; the signed-out screen needs nothing, the app's sign-in replaces it.
      */
-    val signedIn: Flow<Provider> = completed.receiveAsFlow()
+    val signedIn: Flow<Provider> = merge(
+        completed.receiveAsFlow(),
+        auth.state.mapNotNull { state ->
+            (state as? AuthState.SignedIn)?.sessions?.firstOrNull { it.provider.name !in signedInBefore }?.provider
+        },
+    )
 
     /** Switches the shown provider; a message about the previous one no longer applies. Ignored while a sign-in runs. */
     fun chooseProvider(choice: Provider) {
@@ -302,6 +319,9 @@ internal class SignInViewModel(
     }
 }
 
+private fun signedInProviders(state: AuthState): Set<String> =
+    (state as? AuthState.SignedIn)?.sessions?.mapTo(HashSet()) { it.provider.name }.orEmpty()
+
 /**
  * The first screen a new user sees: the app's wordmark and value line, a choice of provider, then
  * that provider's routes: account buttons that open its sign-in page in a Custom Tab (when it has
@@ -317,7 +337,8 @@ fun SignInScreen(container: AppContainer) {
 /**
  * The same sign-in for one more provider while signed in: a back arrow over the same choice and
  * routes, the provider from the route argument preselected. Leaves through [onSignedIn] once a
- * sign-in started here succeeds; the app stays signed in, so nothing else would take it away.
+ * sign-in started here succeeds, including one finished after the process restarted; the app
+ * stays signed in, so nothing else would take it away.
  */
 @Composable
 fun AddProviderScreen(container: AppContainer, onBack: () -> Unit, onSignedIn: () -> Unit) {
