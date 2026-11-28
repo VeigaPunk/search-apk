@@ -7,6 +7,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.searchapk.app.core.SearchThread
+import com.searchapk.app.core.SettingsRepository
 import com.searchapk.app.core.ThreadEngine
 import com.searchapk.app.core.ThreadRepository
 import com.searchapk.app.core.TurnStatus
@@ -36,6 +37,8 @@ import kotlinx.coroutines.withContext
 class LibraryViewModel(
     private val threads: ThreadRepository,
     private val engine: ThreadEngine,
+    /** Which providers' answers are kept: a thread with no kept turn is marked "Not saved". */
+    settings: SettingsRepository,
     private val clock: () -> Long = System::currentTimeMillis,
     private val zone: ZoneId = ZoneId.systemDefault(),
     /** Where rows are built; previews run regexes over every answer, so not on the main thread. */
@@ -65,13 +68,16 @@ class LibraryViewModel(
     /** Per-thread row content keyed by `updatedAt`; only touched from the sequential flow below. */
     private val rowCache = HashMap<String, Pair<Long, RowContent>>()
 
+    /** The minute tick and the settings share one input: [combine] takes at most five typed flows. */
+    private val timeAndSettings = combine(tick, settings.settings) { _, current -> current }
+
     val state: StateFlow<LibraryUiState> =
-        combine(threads.threads, threads.loaded, queryFlow, hidden, tick) { all, ready, q, gone, _ ->
+        combine(threads.threads, threads.loaded, queryFlow, hidden, timeAndSettings) { all, ready, q, gone, current ->
             // An empty list before the store has been read is not an empty library.
             if (!ready) return@combine LibraryUiState(empty = all.isEmpty(), loaded = false)
             val visible = if (gone.isEmpty()) all else all.filterNot { it.id in gone }
             rowCache.keys.retainAll(visible.mapTo(HashSet()) { it.id })
-            buildLibrary(visible, q, clock(), zone, ::cachedContent)
+            buildLibrary(visible, q, clock(), zone, current, ::cachedContent)
         }
             .flowOn(computeDispatcher)
             .stateIn(

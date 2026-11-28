@@ -3,7 +3,9 @@ package com.searchapk.app.ui.library
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import com.searchapk.app.core.AppSettings
 import com.searchapk.app.core.Focus
+import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.SearchThread
 import com.searchapk.app.core.Source
@@ -11,6 +13,7 @@ import com.searchapk.app.core.ThreadRepository
 import com.searchapk.app.core.Turn
 import com.searchapk.app.core.TurnStatus
 import com.searchapk.app.ui.home.FakeEngine
+import com.searchapk.app.ui.home.FakeSettings
 import com.searchapk.app.ui.home.FakeThreads
 import com.searchapk.app.ui.home.MainDispatcherRule
 import java.time.ZoneId
@@ -56,10 +59,16 @@ class LibraryViewModelTest {
         updatedAt = updatedAt,
     )
 
-    private fun TestScope.viewModel(threads: ThreadRepository, engine: FakeEngine = FakeEngine(), saved: SavedStateHandle = SavedStateHandle()) =
+    private fun TestScope.viewModel(
+        threads: ThreadRepository,
+        engine: FakeEngine = FakeEngine(),
+        saved: SavedStateHandle = SavedStateHandle(),
+        settings: FakeSettings = FakeSettings(),
+    ) =
         LibraryViewModel(
             threads,
             engine,
+            settings,
             clock = { now },
             zone = zone,
             computeDispatcher = main.dispatcher,
@@ -268,5 +277,64 @@ class LibraryViewModelTest {
 
         vm.undoDelete("live")
         assertEquals(listOf("live"), repo.threads.value.map { it.id })
+    }
+
+    /** A thread whose turns were sent to [providers], in order; null is a turn stored before providers were recorded. */
+    private fun threadOf(id: String, vararg providers: Provider?) = thread(id, "Thread $id", at(2025, 11, 21, 8)).copy(
+        turns = providers.mapIndexed { index, provider ->
+            Turn(
+                id = "$id-$index", query = "Question $index", mode = SearchMode.SEARCH, focus = Focus.WEB, createdAt = 0,
+                answer = "Answer $index", status = TurnStatus.COMPLETE, provider = provider,
+            )
+        },
+    )
+
+    private fun LibraryViewModel.savedById(): Map<String, Boolean> =
+        state.value.sections.flatMap { it.rows }.associate { it.id to it.saved }
+
+    @Test
+    fun onlyAThreadWithNoKeptTurnIsMarkedNotSaved() = runTest {
+        val vm = viewModel(
+            FakeThreads(
+                listOf(
+                    threadOf("brave", Provider.BRAVE, Provider.BRAVE),
+                    threadOf("mixed", Provider.BRAVE, Provider.EXA),
+                    threadOf("legacy", null, null),
+                    threadOf("exa", Provider.EXA),
+                ),
+            ),
+        )
+        assertEquals(mapOf("brave" to false, "mixed" to true, "legacy" to true, "exa" to true), vm.savedById())
+    }
+
+    @Test
+    fun theMarkerFollowsTheSaveHistorySettings() = runTest {
+        val settings = FakeSettings()
+        val vm = viewModel(FakeThreads(listOf(threadOf("brave", Provider.BRAVE), threadOf("exa", Provider.EXA))), settings = settings)
+        assertEquals(mapOf("brave" to false, "exa" to true), vm.savedById())
+
+        settings.settings.value = AppSettings(unsavedProviders = setOf(Provider.EXA))
+        assertEquals(mapOf("brave" to true, "exa" to false), vm.savedById())
+    }
+
+    @Test
+    fun aNotSavedThreadIsSearchedDeletedAndRestoredLikeAnyOther() = runTest {
+        val repo = FakeThreads(listOf(threadOf("brave", Provider.BRAVE), threadOf("exa", Provider.EXA)))
+        val vm = viewModel(repo)
+        fun shown() = vm.state.value.sections.flatMap { s -> s.rows.map { it.id } }
+
+        vm.onQueryChange("thread brave")
+        assertEquals(listOf("brave"), shown())
+        vm.onQueryChange("")
+
+        assertTrue(vm.delete("brave"))
+        assertEquals(listOf("exa"), shown())
+        vm.undoDelete("brave")
+        assertEquals(setOf("brave", "exa"), shown().toSet())
+        assertEquals(false, vm.savedById()["brave"])
+
+        vm.delete("brave")
+        vm.commitPendingDelete()
+        assertEquals(listOf("exa"), repo.threads.value.map { it.id })
     }
 }

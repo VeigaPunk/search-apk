@@ -1,7 +1,9 @@
 package com.searchapk.app.ui.library
 
+import com.searchapk.app.core.AppSettings
 import com.searchapk.app.core.SearchThread
 import com.searchapk.app.core.TurnStatus
+import com.searchapk.app.core.savesHistory
 import com.searchapk.app.ui.home.localDate
 import com.searchapk.app.ui.home.relativeTime
 import java.time.ZoneId
@@ -32,6 +34,8 @@ data class LibraryRow(
     val sourceCount: Int,
     /** The thread's last turn is still being answered. */
     val streaming: Boolean,
+    /** False when none of the thread's turns is kept: it is shown for this session only and marked "Not saved". */
+    val saved: Boolean = true,
 )
 
 data class LibrarySection(val group: RecencyGroup, val rows: List<LibraryRow>)
@@ -70,12 +74,20 @@ internal fun rowContent(thread: SearchThread): RowContent {
     return RowContent(title, preview, sourceCount, streaming, searchText)
 }
 
-/** Groups [threads] (filtered by [query] over titles and questions) into recency sections, newest first. */
+/** Whether any of [thread]'s turns is kept; a thread with none lives only until the app closes. */
+internal fun keepsThread(thread: SearchThread, settings: AppSettings): Boolean =
+    thread.turns.any { settings.savesHistory(it.provider) }
+
+/**
+ * Groups [threads] (filtered by [query] over titles and questions) into recency sections, newest
+ * first; [settings] decides which rows are marked as not saved.
+ */
 internal fun buildLibrary(
     threads: List<SearchThread>,
     query: String,
     nowMillis: Long,
     zone: ZoneId,
+    settings: AppSettings,
     content: (SearchThread) -> RowContent = ::rowContent,
 ): LibraryUiState {
     val needle = query.trim().lowercase()
@@ -91,6 +103,7 @@ internal fun buildLibrary(
                 timeLabel = relativeTime(thread.updatedAt, nowMillis, zone),
                 sourceCount = c.sourceCount,
                 streaming = c.streaming,
+                saved = keepsThread(thread, settings),
             )
         }
         .groupBy({ it.first }, { it.second })

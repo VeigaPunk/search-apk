@@ -12,6 +12,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -100,7 +101,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun LibraryScreen(container: AppContainer, onOpenThread: (String) -> Unit, onOpenSettings: () -> Unit) {
     val viewModel = viewModel {
-        LibraryViewModel(container.threads, container.engine, savedState = createSavedStateHandle())
+        LibraryViewModel(container.threads, container.engine, container.settings, savedState = createSavedStateHandle())
     }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val auth by container.auth.state.collectAsStateWithLifecycle()
@@ -348,28 +349,37 @@ private fun ThreadRow(row: LibraryRow, onOpen: () -> Unit, onDelete: () -> Unit)
     }
 }
 
+/** Time, sources and, for a thread none of whose answers is kept, "Not saved"; wraps when the row is narrow. */
 @Composable
 private fun RowMeta(row: LibraryRow) {
     val colors = AppTheme.colors
     val style = MaterialTheme.typography.labelMedium
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        if (row.streaming) {
-            StreamingDot()
-            Spacer(Modifier.width(6.dp))
-            Text("Answering", style = style, color = colors.accent)
-            Text("  ·  ", style = style, color = colors.textSubtle)
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (row.streaming) {
+                StreamingDot()
+                Spacer(Modifier.width(6.dp))
+                Text("Answering", style = style, color = colors.accent)
+                Text("  ·  ", style = style, color = colors.textSubtle)
+            }
+            Text(row.timeLabel, style = style, color = colors.textSubtle)
         }
-        Text(row.timeLabel, style = style, color = colors.textSubtle)
         if (row.sourceCount > 0) {
-            Spacer(Modifier.width(12.dp))
-            Icon(Icons.Outlined.Link, contentDescription = null, tint = colors.textSubtle, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(4.dp))
-            Text(
-                if (row.sourceCount == 1) "1 source" else "${row.sourceCount} sources",
-                style = style,
-                color = colors.textSubtle,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Link, contentDescription = null, tint = colors.textSubtle, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    if (row.sourceCount == 1) "1 source" else "${row.sourceCount} sources",
+                    style = style,
+                    color = colors.textSubtle,
+                )
+            }
         }
+        if (!row.saved) Text("Not saved", style = style, color = colors.textMuted)
     }
 }
 
@@ -420,7 +430,17 @@ private val PreviewSections = listOf(
     ),
     LibrarySection(
         RecencyGroup.YESTERDAY,
-        listOf(LibraryRow("t3", "Kotlin coroutines vs. threads", "Coroutines are cheap, suspendable computations scheduled on a small thread pool.", "Yesterday", 5, false)),
+        listOf(
+            LibraryRow(
+                "t3",
+                "Kotlin coroutines vs. threads",
+                "Coroutines are cheap, suspendable computations scheduled on a small thread pool.",
+                "Yesterday",
+                5,
+                streaming = false,
+                saved = false,
+            ),
+        ),
     ),
     LibrarySection(
         RecencyGroup.OLDER,
