@@ -502,10 +502,9 @@ private fun ProviderRow(
     val session = status.session
     val active = status.active
     // Selection is one node and Sign out its sibling, never a button nested inside a clickable row.
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    val selection: @Composable (Modifier) -> Unit = { modifier ->
         Row(
-            Modifier
-                .weight(1f)
+            modifier
                 .heightIn(min = 56.dp)
                 .then(
                     if (session != null) {
@@ -553,21 +552,37 @@ private fun ProviderRow(
                 }
             }
         }
-        if (session != null) {
-            TextButton(
-                onClick = onSignOut,
-                enabled = signOutEnabled,
-                modifier = Modifier.semantics { contentDescription = "Sign out of ${status.provider.label}" },
-            ) {
-                if (signingOut) {
-                    CircularProgressIndicator(Modifier.size(16.dp), color = colors.textMuted, strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(
-                    "Sign out",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.danger.copy(alpha = if (signOutEnabled) 1f else 0.45f),
-                )
+    }
+    val signOut: @Composable (Modifier) -> Unit = { modifier ->
+        TextButton(
+            onClick = onSignOut,
+            enabled = signOutEnabled,
+            modifier = modifier.semantics { contentDescription = "Sign out of ${status.provider.label}" },
+        ) {
+            if (signingOut) {
+                CircularProgressIndicator(Modifier.size(16.dp), color = colors.textMuted, strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                "Sign out",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.danger.copy(alpha = if (signOutEnabled) 1f else 0.45f),
+            )
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)) {
+        // Like the version row: when the row is narrow for the font scale, Sign out goes under the
+        // provider instead of squeezing its name until words break.
+        val stacked = maxWidth < 300.dp * LocalDensity.current.fontScale
+        if (stacked) {
+            Column(Modifier.fillMaxWidth()) {
+                selection(Modifier.fillMaxWidth())
+                if (session != null) signOut(Modifier.padding(start = 34.dp))
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                selection(Modifier.weight(1f))
+                if (session != null) signOut(Modifier)
             }
         }
     }
