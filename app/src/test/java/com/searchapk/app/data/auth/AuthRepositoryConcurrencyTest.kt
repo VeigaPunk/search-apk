@@ -464,6 +464,48 @@ class AuthRepositoryConcurrencyTest {
         assertEquals(Provider.PARALLEL, outcome.getOrThrow().provider)
     }
 
+    @Test
+    fun aNewAccountSignInLeavesAnAccountSignInThatAlreadySucceeded() = runBlocking {
+        parallel.deviceToken = { approvedAnswer() }
+        val store = InMemoryAuthStore()
+        val auth = repo(store)
+        val returning = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        // Approved at once: the sign-in is stored, then holds while it brings the app back to the front.
+        val visible = FakeBrowser().apply { comeBack() }
+        val browser = object : BrowserSession by visible {
+            override suspend fun returnToApp() {
+                returning.complete(Unit)
+                release.await()
+            }
+        }
+
+        val signIn = async { runCatching { auth.authorize(Provider.PARALLEL, browser) } }
+        val next = FakeBrowser()
+        var nextSignIn: Deferred<Result<Session.Account>>? = null
+        try {
+            try {
+                withTimeout(5_000) { returning.await() }
+                assertTrue(Provider.PARALLEL in store.record.sessions)
+                assertNull("nothing left for a new sign-in to replace", store.record.device)
+
+                // The user starts an Exa sign-in in that moment; its request is stored.
+                nextSignIn = async { runCatching { auth.authorize(Provider.EXA, next) } }
+                withTimeout(5_000) { next.opened.await() }
+                assertNotNull(store.record.pending)
+            } finally {
+                release.complete(Unit)
+            }
+            val outcome = withTimeout(5_000) { signIn.await() }
+
+            assertEquals("the stored sign-in must report success", null, outcome.exceptionOrNull())
+            assertEquals(Provider.PARALLEL, outcome.getOrThrow().provider)
+            assertFalse("the new sign-in keeps waiting for its page", checkNotNull(nextSignIn).isCompleted)
+        } finally {
+            nextSignIn?.cancel()
+        }
+    }
+
     /** What a process killed while Exa's page was open leaves: a request no sign-in call waits for. */
     private fun restoredExaRequest() = PendingAuthorization(
         provider = Provider.EXA,

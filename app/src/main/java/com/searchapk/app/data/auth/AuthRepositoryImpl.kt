@@ -211,7 +211,7 @@ class AuthRepositoryImpl internal constructor(
         val current = Attempt(redirectState = stateToken, ticket)
         try {
             update {
-                startAttempt(current)
+                startAttempt(current, it)
                 it.copy(
                     pending = PendingAuthorization(
                         provider = config.provider,
@@ -291,7 +291,7 @@ class AuthRepositoryImpl internal constructor(
         val current = Attempt(redirectState = null, ticket, deviceCode = pending.deviceCode)
         try {
             update {
-                startAttempt(current)
+                startAttempt(current, it)
                 it.copy(pending = null, device = pending)
             }
             _device.value = waiting
@@ -467,13 +467,15 @@ class AuthRepositoryImpl internal constructor(
     }
 
     /**
-     * Makes a new attempt the only one: a waiting older attempt ends as cancelled, a left-over check
-     * stops. Called under [writeLock]; throws CANCELLED when its provider was signed out since it began.
+     * Makes a new attempt the only one: an older attempt still waiting on its request stored in
+     * [record] ends as cancelled, a left-over check stops. One whose request is gone has already
+     * been stored as signed in (or is ending by itself) and keeps its outcome. Called under
+     * [writeLock]; throws CANCELLED when its provider was signed out since it began.
      */
-    private fun startAttempt(current: Attempt) {
+    private fun startAttempt(current: Attempt, record: AuthRecord) {
         if (!current.ticket.isValid) throw cancelled()
         leftOverCheck.cancel()
-        attempt.getAndSet(current)?.result?.completeExceptionally(cancelled())
+        attempt.getAndSet(current)?.takeIf { it.isStoredIn(record) }?.result?.completeExceptionally(cancelled())
     }
 
     /**
