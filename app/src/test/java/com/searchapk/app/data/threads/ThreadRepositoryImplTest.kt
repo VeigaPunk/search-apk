@@ -637,4 +637,54 @@ class ThreadRepositoryImplTest {
         advanceUntilIdle()
         assertFalse("a committed change back to off was not saved", file.readText().contains("Brave answer"))
     }
+
+    /**
+     * A kept Brave turn whose sources, as a save encodes them, turn Brave saving off and then run
+     * [whileEncoding]: a fixed point inside one save.
+     */
+    private fun braveTurnSwitchingOff(switch: StoredSettings, whileEncoding: () -> Unit = {}): Turn {
+        val sources = object : AbstractList<Source>() {
+            override val size = 1
+            override fun get(index: Int): Source {
+                switch.settings.value = AppSettings()
+                whileEncoding()
+                return Source(url = "https://example.com/b1", title = "Source b1")
+            }
+        }
+        return turn("b1", answer = "Brave answer", provider = Provider.BRAVE).copy(sources = sources)
+    }
+
+    @Test
+    fun `a snapshot written while Brave saving goes off is not published`() = runTest {
+        val switch = StoredSettings(AppSettings(unsavedProviders = emptySet()))
+        val repo = repository(switch)
+        advanceUntilIdle()
+
+        repo.upsert(thread("b", 1, braveTurnSwitchingOff(switch)))
+        runCurrent() // one save, during which the setting changes
+
+        assertFalse("a snapshot encoded under the old setting became the store", file.readText().contains("Brave answer"))
+    }
+
+    @Test
+    fun `a failed save leaves no temp file behind`() = runTest {
+        val switch = StoredSettings(AppSettings(unsavedProviders = emptySet()))
+        val repo = repository(switch)
+        advanceUntilIdle()
+
+        repo.upsert(
+            thread("b", 1, braveTurnSwitchingOff(switch) {
+                // A nonempty directory where the store goes makes the rename fail.
+                file.mkdirs()
+                File(file, "obstacle").writeText("x")
+            }),
+        )
+        runCurrent() // the save fails
+
+        try {
+            assertFalse("a failed save left its temp file behind", File(folder.root, "${file.name}.tmp").exists())
+        } finally {
+            file.deleteRecursively() // the retry can succeed, so the writer goes idle
+        }
+    }
 }

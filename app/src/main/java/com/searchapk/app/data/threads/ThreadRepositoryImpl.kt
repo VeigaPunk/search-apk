@@ -272,30 +272,47 @@ class ThreadRepositoryImpl internal constructor(
      * it already is. The caller holds [fileLock].
      */
     private suspend fun save() {
-        // Before the settings: a change committed after this read raises the revision again and wakes the writer.
-        val revision = settings.revision.value
-        // What is committed now, not the published copy that can lag an edit that has returned.
-        // A failed read fails the save, which is retried: no fallback policy ever decides a write.
-        val current = settings.committed()
-        val policy = current.unsavedProviders
-        val source = state.value
-        val saved = onDisk.value
-        if (saved != null && saved.source === source && saved.policy == policy && saved.revision == revision) return
-        val inStore = saved != null && saved.source === source &&
-            (saved.policy == policy || saved.policy == null && source.all { it.keptBy(current) === it })
-        if (!inStore) writeSnapshot(source.mapNotNull { it.keptBy(current) })
-        onDisk.value = OnDisk(source, policy, revision)
+        while (true) {
+            // Before the settings: a change committed after this read raises the revision again and wakes the writer.
+            val revision = settings.revision.value
+            // What is committed now, not the published copy that can lag an edit that has returned.
+            // A failed read fails the save, which is retried: no fallback policy ever decides a write.
+            val current = settings.committed()
+            val policy = current.unsavedProviders
+            val source = state.value
+            val saved = onDisk.value
+            if (saved != null && saved.source === source && saved.policy == policy && saved.revision == revision) return
+            val inStore = saved != null && saved.source === source &&
+                (saved.policy == policy || saved.policy == null && source.all { it.keptBy(current) === it })
+            if (!inStore) {
+                val snapshot = source.mapNotNull { it.keptBy(current) }
+                // The setting may change while the snapshot is written: then it is not published but built again.
+                if (!writeSnapshot(snapshot) { settings.committed().unsavedProviders == policy }) continue
+            }
+            onDisk.value = OnDisk(source, policy, revision)
+            return
+        }
     }
 
-    /** The caller holds [fileLock]. */
-    private fun writeSnapshot(threads: List<SearchThread>) {
+    /**
+     * Writes [threads] to a temp file and renames it over the store if [publish] still agrees once
+     * it is written; false when it did not. No temp file outlives the call: one that failed or was
+     * abandoned may hold answers that are no longer kept. The caller holds [fileLock].
+     */
+    private suspend fun writeSnapshot(threads: List<SearchThread>, publish: suspend () -> Boolean = { true }): Boolean {
         file.parentFile?.mkdirs()
         val tmp = tempFile()
-        FileOutputStream(tmp).use { out ->
-            out.write(json.encodeToString(Store.serializer(), Store(threads = threads)).toByteArray())
-            out.fd.sync()
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(json.encodeToString(Store.serializer(), Store(threads = threads)).toByteArray())
+                out.fd.sync()
+            }
+            if (!publish()) return false
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            return true
+        } finally {
+            tmp.delete() // Already gone after the rename.
         }
-        Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
 
     private fun tempFile() = File(file.parentFile, "${file.name}.tmp")
