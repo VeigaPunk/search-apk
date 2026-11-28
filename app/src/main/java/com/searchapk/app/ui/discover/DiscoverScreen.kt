@@ -91,7 +91,7 @@ import kotlinx.coroutines.delay
 fun DiscoverScreen(container: AppContainer, onOpenThread: (String) -> Unit, onOpenSettings: () -> Unit) {
     val auth by container.auth.state.collectAsStateWithLifecycle()
     val viewModel = viewModel {
-        DiscoverViewModel(container.backend, container.engine, container.settings, createSavedStateHandle())
+        DiscoverViewModel(container.backend, container.engine, container.settings, container.auth.state, createSavedStateHandle())
     }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current

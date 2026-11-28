@@ -3,11 +3,14 @@ package com.searchapk.app.ui.discover
 import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
 import com.searchapk.app.core.AppSettings
+import com.searchapk.app.core.AuthState
 import com.searchapk.app.core.DiscoverItem
 import com.searchapk.app.core.DiscoverTopic
 import com.searchapk.app.core.SearchException
+import com.searchapk.app.core.Session
 import com.searchapk.app.core.Focus
 import com.searchapk.app.core.SearchMode
+import com.searchapk.app.core.Provider
 import com.searchapk.app.ui.home.AskCall
 import com.searchapk.app.ui.home.FakeBackend
 import com.searchapk.app.ui.home.FakeEngine
@@ -15,6 +18,7 @@ import com.searchapk.app.ui.home.FakeSettings
 import com.searchapk.app.ui.home.MainDispatcherRule
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -33,7 +37,53 @@ class DiscoverViewModelTest {
     private val engine = FakeEngine { "t-9" }
     private val settings = FakeSettings(AppSettings(defaultMode = SearchMode.FAST))
 
-    private fun viewModel(saved: SavedStateHandle = SavedStateHandle()) = DiscoverViewModel(backend, engine, settings, saved)
+    private val exa = Session.ApiKey(Provider.EXA, "••••9f2c")
+    private val brave = Session.ApiKey(Provider.BRAVE, "••••3b2a")
+    private val auth = MutableStateFlow<AuthState>(AuthState.SignedIn(exa))
+
+    private fun viewModel(saved: SavedStateHandle = SavedStateHandle()) = DiscoverViewModel(backend, engine, settings, auth, saved)
+
+    @Test
+    fun switchingTheActiveProviderReloadsTheShownTopicAndDropsTheCache() = runTest {
+        val vm = viewModel()
+        vm.selectTopic(DiscoverTopic.TECH)
+        backend.discoverCalls.clear()
+        backend.stories = { topic -> listOf(story(topic, 7)) }
+
+        auth.value = AuthState.SignedIn(brave, listOf(exa, brave))
+
+        assertEquals(listOf(DiscoverTopic.TECH), backend.discoverCalls)
+        assertEquals(DiscoverTopic.TECH, vm.state.value.topic)
+        assertEquals(listOf("Tech & Science story 7"), vm.state.value.feed.items?.map { it.title })
+        // Top's stories came from the previous provider; going back to it loads them again.
+        vm.selectTopic(DiscoverTopic.TOP)
+        assertEquals(listOf(DiscoverTopic.TECH, DiscoverTopic.TOP), backend.discoverCalls)
+    }
+
+    @Test
+    fun anotherProvidersSessionChangingDoesNotReload() = runTest {
+        viewModel()
+        backend.discoverCalls.clear()
+
+        auth.value = AuthState.SignedIn(exa, listOf(exa, brave))
+        auth.value = AuthState.SignedIn(exa, listOf(exa, Session.ApiKey(Provider.BRAVE, "••••0000")))
+        auth.value = AuthState.SignedIn(exa)
+
+        assertTrue(backend.discoverCalls.isEmpty())
+    }
+
+    @Test
+    fun aLoadForThePreviousProviderDoesNotLandAfterASwitch() = runTest {
+        val stale = CompletableDeferred<List<DiscoverItem>>()
+        backend.stories = { stale.await() }
+        val vm = viewModel()
+
+        backend.stories = { topic -> listOf(story(topic, 9)) }
+        auth.value = AuthState.SignedIn(brave, listOf(exa, brave))
+        stale.complete(listOf(story(DiscoverTopic.TOP, 1)))
+
+        assertEquals(listOf("Top story 9"), vm.state.value.feed.items?.map { it.title })
+    }
 
     @Test
     fun showsLoadingThenStories() = runTest {

@@ -3,6 +3,7 @@ package com.searchapk.app.ui.discover
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.searchapk.app.core.AuthState
 import com.searchapk.app.core.DiscoverItem
 import com.searchapk.app.core.DiscoverTopic
 import com.searchapk.app.core.SearchBackend
@@ -14,6 +15,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,13 +50,15 @@ data class DiscoverUiState(
 
 /**
  * Discover: stories per topic, cached for the life of the screen's ViewModel so switching
- * chips is instant; [refresh] is the only way to reload a topic that already has stories.
- * The selected topic lives in [savedState] so it survives process death.
+ * chips is instant; [refresh] is the only way to reload a topic that already has stories, apart
+ * from a change of active provider in [auth], which drops every cached topic and reloads the
+ * shown one. The selected topic lives in [savedState] so it survives process death.
  */
 class DiscoverViewModel(
     private val backend: SearchBackend,
     private val engine: ThreadEngine,
     private val settings: SettingsRepository,
+    auth: StateFlow<AuthState>,
     private val savedState: SavedStateHandle,
 ) : ViewModel() {
 
@@ -71,6 +78,22 @@ class DiscoverViewModel(
     val openThread: Flow<String> = opened.receiveAsFlow()
 
     init {
+        load(_state.value.topic, force = false)
+        // The first provider is the one just loaded for; only a later switch reloads.
+        viewModelScope.launch {
+            auth.map { (it as? AuthState.SignedIn)?.session?.provider }
+                .filterNotNull()
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { reloadForNewProvider() }
+        }
+    }
+
+    /** Another provider's stories replace this one's: drop every cached topic and load the shown one. */
+    private fun reloadForNewProvider() {
+        loads.values.forEach { it.cancel() }
+        loads.clear()
+        _state.update { it.copy(feeds = emptyMap()) }
         load(_state.value.topic, force = false)
     }
 
