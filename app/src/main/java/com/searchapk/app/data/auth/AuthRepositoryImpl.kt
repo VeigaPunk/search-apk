@@ -696,16 +696,22 @@ class AuthRepositoryImpl internal constructor(
         }
     }
 
-    /** Persists `transform(record)` and then publishes it in memory and in [state]; the save itself is not cancellable. */
+    /**
+     * Persists `transform(record)` and then publishes it in memory and in [state]. Once the save has
+     * started, a cancelled caller no longer stops either: memory and [state] always match the store.
+     */
     private suspend fun update(transform: (AuthRecord) -> AuthRecord): AuthRecord = writeLock.withLock {
         saveLocked(transform(record))
     }
 
     /** Called only under [writeLock], so [state] follows the saves in their order. */
     private suspend fun saveLocked(next: AuthRecord): AuthRecord {
-        if (next != record) {
+        if (next == record) return next
+        // Saving and publishing are one step: a caller cancelled while the store writes must not
+        // leave memory on the record the store no longer holds, nor hear of a storage failure.
+        withContext(NonCancellable) {
             try {
-                withContext(io + NonCancellable) { store.save(next) }
+                withContext(io) { store.save(next) }
             } catch (e: Exception) {
                 throw SearchException(SearchException.Kind.UNKNOWN, "Couldn't save your sign-in on this device.", e)
             }
