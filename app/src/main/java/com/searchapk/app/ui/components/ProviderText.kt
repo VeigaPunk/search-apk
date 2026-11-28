@@ -10,11 +10,3 @@ internal val Provider.withArticle: String
 /** Host of [Provider.apiKeysUrl] for link copy, e.g. "dashboard.exa.ai". */
 internal val Provider.apiKeysHost: String
     get() = URI(apiKeysUrl).host
-
-/** Host that answers this provider's questions when the app holds one of its API keys. */
-internal val Provider.apiHost: String
-    get() = when (this) {
-        Provider.EXA -> "api.exa.ai"
-        Provider.PARALLEL -> "api.parallel.ai"
-        Provider.BRAVE -> "api.search.brave.com"
-    }

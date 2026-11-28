@@ -10,38 +10,20 @@ import org.junit.Test
 
 class SessionCopyTest {
     @Test
-    fun `an account with a full profile shows the name, the provider and the e-mail`() {
-        val headline = sessionHeadline(Session.Account(Provider.EXA, "Ada Lovelace", "ada@example.com", null))
-        assertEquals(SessionHeadline("Ada Lovelace", "Exa · ada@example.com"), headline)
+    fun `an account shows its name, else its e-mail`() {
+        assertEquals("Ada Lovelace", sessionLine(Session.Account(Provider.EXA, "Ada Lovelace", "ada@example.com", null)))
+        assertEquals("grace@example.com", sessionLine(Session.Account(Provider.EXA, " ", "grace@example.com", null)))
     }
 
     @Test
-    fun `a partial profile falls back to whichever field exists`() {
-        assertEquals(
-            SessionHeadline("grace@example.com", "Exa account"),
-            sessionHeadline(Session.Account(Provider.EXA, null, "grace@example.com", null)),
-        )
-        assertEquals(
-            SessionHeadline("Grace", "Exa account"),
-            sessionHeadline(Session.Account(Provider.EXA, "Grace", " ", null)),
-        )
+    fun `an account without a profile says how it signed in`() {
+        assertEquals("Signed in with your Exa account", sessionLine(Session.Account(Provider.EXA, null, null, null)))
+        assertTrue("API key" in sessionLine(Session.Account(Provider.PARALLEL, null, null, null)))
     }
 
     @Test
-    fun `a Parallel account has no profile and says where its key came from`() {
-        val headline = sessionHeadline(Session.Account(Provider.PARALLEL, null, null, null))
-        assertEquals("Parallel account", headline.title)
-        assertTrue(headline.subtitle, "API key" in headline.subtitle)
-    }
-
-    @Test
-    fun `an API key names its provider and the host it calls`() {
-        assertEquals(SessionHeadline("Exa API key", "api.exa.ai"), sessionHeadline(Session.ApiKey(Provider.EXA, "••••1234")))
-        assertEquals(SessionHeadline("Parallel API key", "api.parallel.ai"), sessionHeadline(Session.ApiKey(Provider.PARALLEL, "••••1234")))
-        assertEquals(
-            SessionHeadline("Brave Search API key", "api.search.brave.com"),
-            sessionHeadline(Session.ApiKey(Provider.BRAVE, "••••1234")),
-        )
+    fun `an API key shows only its masked preview`() {
+        assertEquals("API key ••••1234", sessionLine(Session.ApiKey(Provider.BRAVE, "••••1234")))
     }
 
     @Test

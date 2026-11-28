@@ -39,6 +39,7 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Key
@@ -105,6 +106,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.searchapk.app.AppContainer
 import com.searchapk.app.R
@@ -124,8 +128,11 @@ import com.searchapk.app.ui.components.withArticle
 import com.searchapk.app.ui.theme.AppTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 
 private const val PROVIDER_KEY = "provider"
@@ -195,6 +202,14 @@ internal class SignInViewModel(
 
     private var accountSignIn: Job? = null
 
+    private val completed = Channel<Provider>(Channel.BUFFERED)
+
+    /**
+     * The provider of each sign-in started here that succeeded, delivered once. The add-provider
+     * screen leaves on it; the signed-out screen needs nothing, the app's sign-in replaces it.
+     */
+    val signedIn: Flow<Provider> = completed.receiveAsFlow()
+
     /** Switches the shown provider; a message about the previous one no longer applies. Ignored while a sign-in runs. */
     fun chooseProvider(choice: Provider) {
         if (busy != null || choice == provider) return
@@ -221,6 +236,7 @@ internal class SignInViewModel(
         accountSignIn = viewModelScope.launch {
             try {
                 auth.signInWithAccount(provider, activity)
+                completed.trySend(provider)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SearchException) {
@@ -269,6 +285,7 @@ internal class SignInViewModel(
                 auth.signInWithApiKey(provider, key)
                 keySheetOpen = false
                 this@SignInViewModel.key = ""
+                completed.trySend(provider)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SearchException) {
@@ -294,6 +311,32 @@ internal class SignInViewModel(
 @Composable
 fun SignInScreen(container: AppContainer) {
     val vm = viewModel { SignInViewModel(container.auth, createSavedStateHandle()) }
+    SignInFlow(vm, onBack = null)
+}
+
+/**
+ * The same sign-in for one more provider while signed in: a back arrow over the same choice and
+ * routes, the provider from the route argument preselected. Leaves through [onSignedIn] once a
+ * sign-in started here succeeds; the app stays signed in, so nothing else would take it away.
+ */
+@Composable
+fun AddProviderScreen(container: AppContainer, onBack: () -> Unit, onSignedIn: () -> Unit) {
+    // The navigation entry's arguments seed the saved state, so its "provider" preselects the tile.
+    val vm = viewModel { SignInViewModel(container.auth, createSavedStateHandle()) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val signedIn by rememberUpdatedState(onSignedIn)
+    // Collected only while resumed: a sign-in that finishes behind the Custom Tab is delivered when
+    // the app is in front again, where a pop guarded against a non-resumed entry can run.
+    LaunchedEffect(vm, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            vm.signedIn.collect { signedIn() }
+        }
+    }
+    SignInFlow(vm, onBack = onBack)
+}
+
+@Composable
+private fun SignInFlow(vm: SignInViewModel, onBack: (() -> Unit)?) {
     val activity = LocalActivity.current
     val redirect by vm.redirect.collectAsStateWithLifecycle()
     val device by vm.device.collectAsStateWithLifecycle()
@@ -317,6 +360,7 @@ fun SignInScreen(container: AppContainer) {
         onApiKey = vm::openKeySheet,
         onDismissError = vm::dismissError,
         onCancelWaiting = vm::cancelAccountSignIn,
+        onBack = onBack,
     )
 
     if (vm.keySheetOpen) {
@@ -345,6 +389,8 @@ internal fun SignInContent(
     onApiKey: () -> Unit,
     onDismissError: () -> Unit,
     onCancelWaiting: () -> Unit,
+    /** Non-null on the add-provider screen: a top bar with a back arrow replaces the app's hero. */
+    onBack: (() -> Unit)? = null,
 ) {
     val colors = AppTheme.colors
     val enabled = busy == null && !finishingSignIn
@@ -352,70 +398,95 @@ internal fun SignInContent(
     var shownError by remember { mutableStateOf(error) }
     if (error != null) shownError = error
     // Insets outside the scroll, so scrolled content stops at the status bar instead of passing under it.
-    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .heightIn(min = maxHeight)
-                .padding(horizontal = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Spacer(Modifier.height(24.dp))
-
-            Column(
-                Modifier.padding(vertical = 40.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                AppWordmark(Modifier.semantics { heading() }, height = 52.dp)
-                Spacer(Modifier.height(20.dp))
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        if (onBack != null) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
+                }
                 Text(
-                    "Ask anything. Get answers built from the best of the web.",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.textMuted,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.widthIn(max = 300.dp),
+                    "Add a provider",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.textPrimary,
+                    modifier = Modifier.padding(start = 4.dp).semantics { heading() },
                 )
             }
-
+        }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             Column(
                 Modifier
-                    .widthIn(max = 440.dp)
-                    .fillMaxWidth()
-                    .padding(bottom = 12.dp),
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .heightIn(min = maxHeight)
+                    .padding(horizontal = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                AnimatedVisibility(visible = error != null, enter = fadeIn(), exit = fadeOut()) {
-                    ErrorNotice(
-                        message = shownError.orEmpty(),
-                        modifier = Modifier.padding(bottom = 16.dp),
-                        actionLabel = "Dismiss",
-                        onAction = onDismissError,
+                Spacer(Modifier.height(24.dp))
+
+                if (onBack == null) {
+                    Column(
+                        Modifier.padding(vertical = 40.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        AppWordmark(Modifier.semantics { heading() }, height = 52.dp)
+                        Spacer(Modifier.height(20.dp))
+                        Text(
+                            "Ask anything. Get answers built from the best of the web.",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(max = 300.dp),
+                        )
+                    }
+                } else {
+                    Text(
+                        "You stay signed in to the others. Switch between them from Home or Settings.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textMuted,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 320.dp).padding(bottom = 24.dp),
                     )
                 }
 
-                Text(
-                    "Search with",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.textMuted,
-                    modifier = Modifier.padding(bottom = 10.dp),
-                )
-                ProviderPicker(selected = provider, enabled = enabled, onSelect = onProvider)
-                Spacer(Modifier.height(24.dp))
-
-                RoutesSlot(selected = provider) { shown ->
-                    if (waiting?.provider == shown) {
-                        DeviceWaitingPanel(waiting = waiting, onCancel = onCancelWaiting)
-                    } else {
-                        ProviderRoutes(
-                            provider = shown,
-                            busy = busy,
-                            enabled = enabled,
-                            finishingSignIn = finishingSignIn,
-                            onAccount = onAccount,
-                            onApiKey = onApiKey,
+                Column(
+                    Modifier
+                        .widthIn(max = 440.dp)
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    AnimatedVisibility(visible = error != null, enter = fadeIn(), exit = fadeOut()) {
+                        ErrorNotice(
+                            message = shownError.orEmpty(),
+                            modifier = Modifier.padding(bottom = 16.dp),
+                            actionLabel = "Dismiss",
+                            onAction = onDismissError,
                         )
+                    }
+
+                    Text(
+                        "Search with",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textMuted,
+                        modifier = Modifier.padding(bottom = 10.dp),
+                    )
+                    ProviderPicker(selected = provider, enabled = enabled, onSelect = onProvider)
+                    Spacer(Modifier.height(24.dp))
+
+                    RoutesSlot(selected = provider) { shown ->
+                        if (waiting?.provider == shown) {
+                            DeviceWaitingPanel(waiting = waiting, onCancel = onCancelWaiting)
+                        } else {
+                            ProviderRoutes(
+                                provider = shown,
+                                busy = busy,
+                                enabled = enabled,
+                                finishingSignIn = finishingSignIn,
+                                onAccount = onAccount,
+                                onApiKey = onApiKey,
+                            )
+                        }
                     }
                 }
             }
@@ -948,6 +1019,7 @@ private fun SignInPreview(
     finishingSignIn: Boolean = false,
     error: String? = null,
     waiting: DeviceSignIn? = null,
+    onBack: (() -> Unit)? = null,
 ) {
     AppTheme(theme) {
         Surface(color = MaterialTheme.colorScheme.background) {
@@ -962,6 +1034,7 @@ private fun SignInPreview(
                 onApiKey = {},
                 onDismissError = {},
                 onCancelWaiting = {},
+                onBack = onBack,
             )
         }
     }
@@ -970,6 +1043,10 @@ private fun SignInPreview(
 @Preview(name = "Sign in · Exa, light", widthDp = 393, heightDp = 852)
 @Composable
 private fun SignInExaPreview() = SignInPreview(ThemeMode.LIGHT, Provider.EXA)
+
+@Preview(name = "Add a provider · Brave Search, dark, landscape", widthDp = 852, heightDp = 393)
+@Composable
+private fun AddProviderPreview() = SignInPreview(ThemeMode.DARK, Provider.BRAVE, onBack = {})
 
 @Preview(name = "Sign in · Parallel, dark, in flight", widthDp = 393, heightDp = 852)
 @Composable

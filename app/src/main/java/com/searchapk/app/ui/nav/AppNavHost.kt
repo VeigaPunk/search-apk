@@ -67,6 +67,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.searchapk.app.AppContainer
 import com.searchapk.app.core.AuthState
+import com.searchapk.app.core.Provider
+import com.searchapk.app.ui.auth.AddProviderScreen
 import com.searchapk.app.ui.auth.SignInScreen
 import com.searchapk.app.ui.components.AppWordmark
 import com.searchapk.app.ui.discover.DiscoverScreen
@@ -79,7 +81,7 @@ import com.searchapk.app.ui.thread.ThreadScreen
 /** The process-wide [AppContainer]; provided by MainActivity. Screens receive it explicitly as `container`. */
 val LocalAppContainer = staticCompositionLocalOf<AppContainer> { error("LocalAppContainer is not provided") }
 
-/** Route names. `thread/{id}` takes a thread id; everything else is argument-free. */
+/** Route names. `thread/{id}` takes a thread id, `add-provider/{provider}` a [Provider] name; everything else is argument-free. */
 object Routes {
     const val TABS = "tabs"
     const val HOME = "home"
@@ -87,7 +89,9 @@ object Routes {
     const val LIBRARY = "library"
     const val SETTINGS = "settings"
     const val THREAD = "thread/{id}"
+    const val ADD_PROVIDER = "add-provider/{provider}"
     fun thread(id: String) = "thread/$id"
+    fun addProvider(provider: Provider) = "add-provider/${provider.name}"
 }
 
 /**
@@ -137,14 +141,15 @@ private fun Splash() {
 }
 
 /**
- * Outer stack: the tab shell, plus thread and settings pushed over it (covering the bottom bar).
- * Thread and settings are edge-to-edge and handle their own insets.
+ * Outer stack: the tab shell, plus thread, settings and add-provider pushed over it (covering the
+ * bottom bar). They are edge-to-edge and handle their own insets.
  */
 @Composable
 private fun SignedInNavHost(container: AppContainer) {
     val nav = rememberNavController()
     val openThread: (String) -> Unit = { id -> nav.navigate(Routes.thread(id)) { launchSingleTop = true } }
     val openSettings: () -> Unit = { nav.navigate(Routes.SETTINGS) { launchSingleTop = true } }
+    val addProvider: (Provider) -> Unit = { provider -> nav.navigate(Routes.addProvider(provider)) { launchSingleTop = true } }
 
     NavHost(
         navController = nav,
@@ -155,7 +160,7 @@ private fun SignedInNavHost(container: AppContainer) {
         popExitTransition = { slideOutOfContainer(SlideDirection.End, tween(240), targetOffset = { it / 4 }) + fadeOut(tween(200)) },
     ) {
         composable(Routes.TABS) {
-            TabShell(container, onOpenThread = openThread, onOpenSettings = openSettings)
+            TabShell(container, onOpenThread = openThread, onOpenSettings = openSettings, onAddProvider = addProvider)
         }
         // Back is ignored once the entry stops being resumed (its pop has started), so a quick
         // second tap cannot pop the tab shell as well and leave an empty stack.
@@ -164,7 +169,13 @@ private fun SignedInNavHost(container: AppContainer) {
             ThreadScreen(container, threadId = id, onBack = dropUnlessResumed { nav.popBackStack() }, onOpenThread = openThread)
         }
         composable(Routes.SETTINGS) {
-            SettingsScreen(container, onBack = dropUnlessResumed { nav.popBackStack() })
+            SettingsScreen(container, onBack = dropUnlessResumed { nav.popBackStack() }, onAddProvider = addProvider)
+        }
+        // A finished sign-in leaves the same guarded way as Back: the app stays signed in, so
+        // nothing else would take this screen away.
+        composable(Routes.ADD_PROVIDER, arguments = listOf(navArgument("provider") { type = NavType.StringType })) {
+            val leave = dropUnlessResumed { nav.popBackStack() }
+            AddProviderScreen(container, onBack = leave, onSignedIn = leave)
         }
     }
 }
@@ -185,6 +196,7 @@ private fun TabShell(
     container: AppContainer,
     onOpenThread: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onAddProvider: (Provider) -> Unit,
 ) {
     val tabs = rememberNavController()
     Scaffold(
@@ -199,7 +211,9 @@ private fun TabShell(
             enterTransition = { fadeIn(tween(160)) },
             exitTransition = { fadeOut(tween(120)) },
         ) {
-            composable(Routes.HOME) { HomeScreen(container, onOpenThread = onOpenThread, onOpenSettings = onOpenSettings) }
+            composable(Routes.HOME) {
+                HomeScreen(container, onOpenThread = onOpenThread, onOpenSettings = onOpenSettings, onAddProvider = onAddProvider)
+            }
             composable(Routes.DISCOVER) { DiscoverScreen(container, onOpenThread = onOpenThread, onOpenSettings = onOpenSettings) }
             composable(Routes.LIBRARY) { LibraryScreen(container, onOpenThread = onOpenThread, onOpenSettings = onOpenSettings) }
         }

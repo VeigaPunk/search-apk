@@ -2,32 +2,21 @@ package com.searchapk.app.ui.settings
 
 import com.searchapk.app.core.Provider
 import com.searchapk.app.core.Session
-import com.searchapk.app.ui.components.apiHost
-
-/** Account card heading: who is signed in ([title]) and with which provider ([subtitle]). */
-internal data class SessionHeadline(val title: String, val subtitle: String)
 
 /**
- * Names the provider in every case. An account shows its profile when the provider sent one; a
- * Parallel account never has one (its sign-in only hands the app an API key), so the card says so.
+ * The line under a signed-in provider's name: the account's name or e-mail, or the masked key.
+ * A Parallel account never has a profile (its sign-in only hands the app an API key), so it says so.
  */
-internal fun sessionHeadline(session: Session): SessionHeadline {
-    val label = session.provider.label
-    return when (session) {
-        is Session.ApiKey -> SessionHeadline("$label API key", session.provider.apiHost)
-        is Session.Account -> {
-            val name = session.displayName?.takeIf { it.isNotBlank() }
-            val email = session.email?.takeIf { it.isNotBlank() }
-            when {
-                name != null && email != null -> SessionHeadline(name, "$label · $email")
-                name != null -> SessionHeadline(name, "$label account")
-                email != null -> SessionHeadline(email, "$label account")
-                session.provider == Provider.PARALLEL ->
-                    SessionHeadline("$label account", "Uses the API key you picked at sign-in")
-                else -> SessionHeadline("$label account", "Signed in with your $label account")
+internal fun sessionLine(session: Session): String = when (session) {
+    is Session.ApiKey -> "API key ${session.keyPreview}"
+    is Session.Account ->
+        session.displayName?.takeIf { it.isNotBlank() }
+            ?: session.email?.takeIf { it.isNotBlank() }
+            ?: if (session.provider == Provider.PARALLEL) {
+                "Uses the API key you picked at sign-in"
+            } else {
+                "Signed in with your ${session.provider.label} account"
             }
-        }
-    }
 }
 
 /** Body of the sign-out confirmation: what leaves the device, and what stays. */

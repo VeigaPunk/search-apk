@@ -2,6 +2,7 @@ package com.searchapk.app.ui.auth
 
 import android.app.Activity
 import androidx.lifecycle.SavedStateHandle
+import app.cash.turbine.test
 import com.searchapk.app.core.AuthRepository
 import com.searchapk.app.core.AuthState
 import com.searchapk.app.core.Credential
@@ -73,12 +74,51 @@ class SignInViewModelTest {
             return Session.ApiKey(provider, "••••" + key.takeLast(4))
         }
 
+        override suspend fun switchTo(provider: Provider) = Unit
+        override suspend fun signOut(provider: Provider) = Unit
         override suspend fun signOut() = Unit
         override suspend fun credential(forceRefresh: Boolean): Credential = throw UnsupportedOperationException()
+        override suspend fun credential(provider: Provider, forceRefresh: Boolean): Credential = throw UnsupportedOperationException()
     }
 
     private val auth = FakeAuth()
     private val activity = Activity()
+
+    @Test
+    fun `a sign-in for one more provider reports its completion once`() = runTest {
+        // The add-provider screen's arguments seed the saved state with the provider to preselect.
+        val vm = SignInViewModel(auth, SavedStateHandle(mapOf("provider" to Provider.BRAVE.name)))
+        assertEquals(Provider.BRAVE, vm.provider)
+
+        vm.signedIn.test {
+            auth.failure = SearchException(SearchException.Kind.UNAUTHORIZED, "That key wasn't accepted.")
+            vm.openKeySheet()
+            vm.onKeyChange("bad")
+            vm.signInWithKey()
+            expectNoEvents()
+
+            auth.failure = null
+            vm.onKeyChange("BSA-1234")
+            vm.signInWithKey()
+            assertEquals(Provider.BRAVE, awaitItem())
+            expectNoEvents()
+        }
+        // A screen recreated after rotation collects again and must not leave a second time.
+        vm.signedIn.test { expectNoEvents() }
+    }
+
+    @Test
+    fun `a cancelled account sign-in reports no completion`() = runTest {
+        auth.failure = SearchException(SearchException.Kind.CANCELLED, "Sign-in was cancelled.")
+        val vm = SignInViewModel(auth, SavedStateHandle(mapOf("provider" to Provider.PARALLEL.name)))
+        vm.signedIn.test {
+            vm.signInWithAccount(activity, SignInMethod.ACCOUNT)
+            expectNoEvents()
+            auth.failure = null
+            vm.signInWithAccount(activity, SignInMethod.ACCOUNT)
+            assertEquals(Provider.PARALLEL, awaitItem())
+        }
+    }
 
     @Test
     fun `starts on the first provider and restores a saved choice`() {

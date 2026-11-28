@@ -9,7 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -32,9 +32,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -52,22 +55,32 @@ import com.searchapk.app.AppContainer
 import com.searchapk.app.core.AuthState
 import com.searchapk.app.core.Focus
 import com.searchapk.app.core.Provider
+import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Session
 import com.searchapk.app.core.ThemeMode
 import com.searchapk.app.ui.components.AppWordmark
 import com.searchapk.app.ui.components.AskBar
 import com.searchapk.app.ui.components.ErrorNotice
+import com.searchapk.app.ui.components.providerStatuses
 import com.searchapk.app.ui.theme.AppTheme
+import kotlinx.coroutines.launch
 
 @Composable
-fun HomeScreen(container: AppContainer, onOpenThread: (String) -> Unit, onOpenSettings: () -> Unit) {
+fun HomeScreen(
+    container: AppContainer,
+    onOpenThread: (String) -> Unit,
+    onOpenSettings: () -> Unit,
+    onAddProvider: (Provider) -> Unit,
+) {
     val viewModel = viewModel { HomeViewModel(container.engine, container.settings, createSavedStateHandle()) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val auth by container.auth.state.collectAsStateWithLifecycle()
     // A fresh hand on each new visit, but the same order after configuration changes.
     val suggestions = rememberSaveable { HomeSuggestions.shuffled().map { it.text } }
         .mapNotNull { text -> HomeSuggestions.firstOrNull { it.text == text } }
+    var choosingProvider by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     val openThread by rememberUpdatedState(onOpenThread)
     LaunchedEffect(viewModel) { viewModel.openThread.collect { openThread(it) } }
@@ -82,8 +95,33 @@ fun HomeScreen(container: AppContainer, onOpenThread: (String) -> Unit, onOpenSe
         onSuggestion = viewModel::submitSuggestion,
         onModeChange = viewModel::onModeChange,
         onFocusChange = viewModel::onFocusChange,
+        onProviders = { choosingProvider = true },
         onAccount = onOpenSettings,
     )
+
+    val signedIn = auth as? AuthState.SignedIn
+    if (choosingProvider && signedIn != null) {
+        ProviderSheet(
+            providers = providerStatuses(signedIn),
+            onSwitch = { provider ->
+                choosingProvider = false
+                if (provider != signedIn.session.provider) {
+                    scope.launch {
+                        try {
+                            container.auth.switchTo(provider)
+                        } catch (_: SearchException) {
+                            // Only a provider signed out meanwhile refuses; the pill keeps showing the active one.
+                        }
+                    }
+                }
+            },
+            onSignIn = { provider ->
+                choosingProvider = false
+                onAddProvider(provider)
+            },
+            onDismiss = { choosingProvider = false },
+        )
+    }
 }
 
 private const val TAGLINE = "Answers from the live web, with sources."
@@ -100,6 +138,7 @@ private fun HomeContent(
     onSuggestion: (String) -> Unit,
     onModeChange: (SearchMode) -> Unit,
     onFocusChange: (Focus) -> Unit,
+    onProviders: () -> Unit,
     onAccount: () -> Unit,
     imeVisible: Boolean = WindowInsets.isImeVisible,
 ) {
@@ -110,11 +149,15 @@ private fun HomeContent(
             // Header, hero and suggestions share what the ask bar leaves, so a short window (landscape,
             // a large font, the keyboard) squeezes them out instead of the ask bar's controls.
             Column(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                // The pill gives way (its label is cut short) so the account button always fits whole.
                 Row(
                     Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val session = (auth as? AuthState.SignedIn)?.session
+                    Box(Modifier.weight(1f).padding(end = 8.dp)) {
+                        if (session != null) ProviderPill(session.provider, onClick = onProviders)
+                    }
                     AccountButton(auth, onClick = onAccount)
                 }
 
@@ -273,6 +316,7 @@ private fun HomePreview(
                 onSuggestion = {},
                 onModeChange = {},
                 onFocusChange = {},
+                onProviders = {},
                 onAccount = {},
                 imeVisible = imeVisible,
             )
@@ -287,6 +331,13 @@ private fun HomeLightPreview() = HomePreview(ThemeMode.LIGHT)
 @Preview(name = "Home · dark, API key", widthDp = 390, heightDp = 720)
 @Composable
 private fun HomeDarkPreview() = HomePreview(ThemeMode.DARK, auth = AuthState.SignedIn(Session.ApiKey(Provider.EXA, "…9f2c")))
+
+@Preview(name = "Home · narrow, large font", widthDp = 320, heightDp = 640, fontScale = 2f)
+@Composable
+private fun HomeNarrowPreview() = HomePreview(
+    ThemeMode.LIGHT,
+    auth = AuthState.SignedIn(Session.ApiKey(Provider.BRAVE, "…9f2c")),
+)
 
 @Preview(name = "Home · failed ask", widthDp = 390, heightDp = 720)
 @Composable

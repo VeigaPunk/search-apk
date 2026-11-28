@@ -1,15 +1,15 @@
 package com.searchapk.app.ui.settings
 
-import android.app.Activity
 import app.cash.turbine.test
-import com.searchapk.app.core.AuthRepository
 import com.searchapk.app.core.AuthState
-import com.searchapk.app.core.Credential
 import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.SearchThread
 import com.searchapk.app.core.Session
 import com.searchapk.app.core.ThreadRepository
+import com.searchapk.app.ui.components.ProviderStatus
+import com.searchapk.app.ui.components.providerStatuses
+import com.searchapk.app.ui.home.FakeAuth
 import com.searchapk.app.ui.home.FakeSettings
 import com.searchapk.app.ui.home.FakeThreads
 import com.searchapk.app.ui.home.MainDispatcherRule
@@ -24,19 +24,15 @@ import org.junit.Test
 class SettingsViewModelTest {
     @get:Rule val main = MainDispatcherRule()
 
-    private class FakeAuth(private val signOutFailure: SearchException? = null) : AuthRepository {
-        override val state: StateFlow<AuthState> = MutableStateFlow(AuthState.SignedOut)
-        override suspend fun signInWithAccount(provider: Provider, activity: Activity): Session.Account = throw UnsupportedOperationException()
-        override suspend fun signInWithApiKey(provider: Provider, key: String): Session.ApiKey = throw UnsupportedOperationException()
-        override suspend fun signOut() {
-            signOutFailure?.let { throw it }
-        }
-        override suspend fun credential(forceRefresh: Boolean): Credential = throw UnsupportedOperationException()
-    }
+    private val exa = Session.Account(Provider.EXA, "Ada Lovelace", "ada@example.com", null)
+    private val parallel = Session.Account(Provider.PARALLEL, null, null, null)
+    private val brave = Session.ApiKey(Provider.BRAVE, "••••3b2a")
+
+    private fun viewModel(auth: FakeAuth) = SettingsViewModel(auth, FakeSettings(), FakeThreads())
 
     @Test
     fun `a notice is delivered once, not again to a new collector`() = runTest {
-        val vm = SettingsViewModel(FakeAuth(), FakeSettings(), FakeThreads())
+        val vm = viewModel(FakeAuth())
 
         vm.notices.test {
             vm.clearHistory()
@@ -49,14 +45,98 @@ class SettingsViewModelTest {
 
     @Test
     fun `a failed sign-out is reported once`() = runTest {
-        val failure = SearchException(SearchException.Kind.NETWORK, "No internet connection.")
-        val vm = SettingsViewModel(FakeAuth(failure), FakeSettings(), FakeThreads())
+        val auth = FakeAuth(AuthState.SignedIn(exa))
+        auth.failure = SearchException(SearchException.Kind.NETWORK, "No internet connection.")
+        val vm = viewModel(auth)
 
         vm.notices.test {
-            vm.signOut()
+            vm.signOut(Provider.EXA)
             assertEquals("No internet connection.", awaitItem())
             expectNoEvents()
         }
+        assertNull(vm.signingOut)
+    }
+
+    @Test
+    fun `every provider is listed in order, with its session and the active one marked`() {
+        val statuses = providerStatuses(AuthState.SignedIn(brave, listOf(exa, brave)))
+        assertEquals(
+            listOf(
+                ProviderStatus(Provider.EXA, exa, active = false),
+                ProviderStatus(Provider.PARALLEL, null, active = false),
+                ProviderStatus(Provider.BRAVE, brave, active = true),
+            ),
+            statuses,
+        )
+        assertEquals(Provider.entries, providerStatuses(AuthState.SignedOut).map { it.provider })
+        assertEquals(emptyList<ProviderStatus>(), providerStatuses(AuthState.SignedOut).filter { it.session != null || it.active })
+    }
+
+    @Test
+    fun `the provider list follows the signed-in sessions`() = runTest {
+        val auth = FakeAuth(AuthState.SignedIn(exa))
+        val vm = viewModel(auth)
+
+        vm.providers.test {
+            assertEquals(listOf(Provider.EXA), awaitItem().filter { it.active }.map { it.provider })
+            auth.mutableState.value = AuthState.SignedIn(parallel, listOf(exa, parallel))
+            val next = awaitItem()
+            assertEquals(listOf(Provider.PARALLEL), next.filter { it.active }.map { it.provider })
+            assertEquals(listOf(Provider.EXA, Provider.PARALLEL), next.filter { it.session != null }.map { it.provider })
+        }
+    }
+
+    @Test
+    fun `switching makes the provider active without a notice`() = runTest {
+        val auth = FakeAuth(AuthState.SignedIn(exa, listOf(exa, brave)))
+        val vm = viewModel(auth)
+
+        vm.notices.test {
+            vm.switchTo(Provider.BRAVE)
+            expectNoEvents()
+        }
+        assertEquals(listOf(Provider.BRAVE), auth.switches)
+        assertEquals(brave, (auth.state.value as AuthState.SignedIn).session)
+    }
+
+    @Test
+    fun `signing out of an inactive provider keeps the active one and says nothing`() = runTest {
+        val auth = FakeAuth(AuthState.SignedIn(exa, listOf(exa, brave)))
+        val vm = viewModel(auth)
+
+        vm.notices.test {
+            vm.signOut(Provider.BRAVE)
+            expectNoEvents()
+        }
+        assertEquals(listOf(Provider.BRAVE), auth.signOuts)
+        assertEquals(AuthState.SignedIn(exa, listOf(exa)), auth.state.value)
+        assertNull(vm.signingOut)
+    }
+
+    @Test
+    fun `signing out of the active provider names the one that is active now`() = runTest {
+        val auth = FakeAuth(AuthState.SignedIn(exa, listOf(exa, parallel, brave)))
+        val vm = viewModel(auth)
+
+        vm.notices.test {
+            vm.signOut(Provider.EXA)
+            assertEquals("Signed out of Exa. Now searching with Parallel.", awaitItem())
+            expectNoEvents()
+        }
+        assertEquals(listOf(Provider.EXA), auth.signOuts)
+    }
+
+    @Test
+    fun `signing out of the last provider signs out without a notice`() = runTest {
+        val auth = FakeAuth(AuthState.SignedIn(brave))
+        val vm = viewModel(auth)
+
+        vm.notices.test {
+            vm.signOut(Provider.BRAVE)
+            expectNoEvents()
+        }
+        assertEquals(listOf(Provider.BRAVE), auth.signOuts)
+        assertEquals(AuthState.SignedOut, auth.state.value)
     }
 
     @Test

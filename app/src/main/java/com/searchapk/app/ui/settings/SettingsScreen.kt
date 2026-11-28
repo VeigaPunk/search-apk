@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -22,13 +21,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.BrightnessAuto
 import androidx.compose.material.icons.outlined.Check
@@ -37,7 +34,6 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material3.AlertDialog
@@ -73,12 +69,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -90,7 +86,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil3.compose.AsyncImage
 import com.searchapk.app.AppContainer
 import com.searchapk.app.core.AppSettings
 import com.searchapk.app.core.AuthRepository
@@ -104,7 +99,9 @@ import com.searchapk.app.core.ThemeMode
 import com.searchapk.app.core.ThreadRepository
 import com.searchapk.app.BuildConfig
 import com.searchapk.app.ui.components.ProviderMark
+import com.searchapk.app.ui.components.ProviderStatus
 import com.searchapk.app.ui.components.icon
+import com.searchapk.app.ui.components.providerStatuses
 import com.searchapk.app.ui.theme.AppTheme
 import kotlinx.coroutines.CancellationException
 import com.searchapk.app.ui.theme.JetBrainsMono
@@ -114,6 +111,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -138,7 +136,12 @@ internal class SettingsViewModel(
             if (threads.loaded.value) threads.threads.value.size else null,
         )
 
-    var signingOut by mutableStateOf(false)
+    /** Every provider, signed in or not, with the active one marked. */
+    val providers: StateFlow<List<ProviderStatus>> = auth.state.map(::providerStatuses)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), providerStatuses(auth.state.value))
+
+    /** The provider being signed out of; one sign-out runs at a time. */
+    var signingOut by mutableStateOf<Provider?>(null)
         private set
 
     fun setTheme(theme: ThemeMode) {
@@ -168,34 +171,57 @@ internal class SettingsViewModel(
         }
     }
 
-    fun signOut() {
-        if (signingOut) return
-        signingOut = true
+    /** Makes [provider] the one new questions and Discover go to. */
+    fun switchTo(provider: Provider) {
         viewModelScope.launch {
             try {
-                auth.signOut()
+                auth.switchTo(provider)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SearchException) {
+                e.message?.let(noticeChannel::trySend)
+            }
+        }
+    }
+
+    /**
+     * Signs out of [provider] only. When it was the active one and another provider stays signed
+     * in, the notice names the provider that answers from now on. Signing out of the last one
+     * needs no notice: the app goes back to the sign-in screen.
+     */
+    fun signOut(provider: Provider) {
+        if (signingOut != null) return
+        signingOut = provider
+        viewModelScope.launch {
+            try {
+                val wasActive = (auth.state.value as? AuthState.SignedIn)?.session?.provider == provider
+                auth.signOut(provider)
+                val next = (auth.state.value as? AuthState.SignedIn)?.session?.provider
+                if (wasActive && next != null) {
+                    noticeChannel.trySend("Signed out of ${provider.label}. Now searching with ${next.label}.")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SearchException) {
                 e.message?.let(noticeChannel::trySend)
             } finally {
-                signingOut = false
+                signingOut = null
             }
         }
     }
 }
 
 /**
- * Account, answer route, appearance, default search mode, history, sign-out and about.
+ * Providers, the active provider's answer route, appearance, default search mode, history and about.
  * Edge-to-edge: the top bar takes the status bar, the list scrolls under the navigation bar.
  */
 @Composable
-fun SettingsScreen(container: AppContainer, onBack: () -> Unit) {
+fun SettingsScreen(container: AppContainer, onBack: () -> Unit, onAddProvider: (Provider) -> Unit) {
     val vm = viewModel { SettingsViewModel(container.auth, container.settings, container.threads) }
     val auth by vm.authState.collectAsStateWithLifecycle()
+    val providers by vm.providers.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val threadCount by vm.threadCount.collectAsStateWithLifecycle()
-    val context = LocalContext.current
     val version = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(vm) {
@@ -203,7 +229,8 @@ fun SettingsScreen(container: AppContainer, onBack: () -> Unit) {
     }
 
     SettingsContent(
-        session = (auth as? AuthState.SignedIn)?.session,
+        providers = providers,
+        active = (auth as? AuthState.SignedIn)?.session,
         settings = settings,
         threadCount = threadCount,
         version = version,
@@ -213,29 +240,37 @@ fun SettingsScreen(container: AppContainer, onBack: () -> Unit) {
         onTheme = vm::setTheme,
         onDefaultMode = vm::setDefaultMode,
         onClearHistory = vm::clearHistory,
+        onSwitch = vm::switchTo,
         onSignOut = vm::signOut,
+        onAddProvider = onAddProvider,
     )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsContent(
-    session: Session?,
+    providers: List<ProviderStatus>,
+    /** The active provider's session; its answer route is described. */
+    active: Session?,
     settings: AppSettings,
     /** Null while the stored threads are still being read. */
     threadCount: Int?,
     version: String,
-    signingOut: Boolean,
+    /** The provider being signed out of, if any. */
+    signingOut: Provider?,
     snackbar: SnackbarHostState,
     onBack: () -> Unit,
     onTheme: (ThemeMode) -> Unit,
     onDefaultMode: (SearchMode) -> Unit,
     onClearHistory: () -> Unit,
-    onSignOut: () -> Unit,
+    onSwitch: (Provider) -> Unit,
+    onSignOut: (Provider) -> Unit,
+    onAddProvider: (Provider) -> Unit,
 ) {
     val colors = AppTheme.colors
     var confirmClear by rememberSaveable { mutableStateOf(false) }
-    var confirmSignOut by rememberSaveable { mutableStateOf(false) }
+    // The provider's name (not a secret), looked up again when the dialog shows.
+    var confirmSignOut by rememberSaveable { mutableStateOf<String?>(null) }
     var showLicenses by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
@@ -268,7 +303,23 @@ internal fun SettingsContent(
                 .padding(top = 4.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(28.dp),
         ) {
-            if (session != null) AccountCard(session)
+            Section("Providers") {
+                providers.forEachIndexed { index, status ->
+                    if (index > 0) RowDivider()
+                    ProviderRow(
+                        status = status,
+                        signingOut = signingOut == status.provider,
+                        signOutEnabled = signingOut == null,
+                        onSelect = { onSwitch(status.provider) },
+                        onSignOut = { confirmSignOut = status.provider.name },
+                        onSignIn = { onAddProvider(status.provider) },
+                    )
+                }
+            }
+
+            if (active != null) {
+                Section("Answers") { AnswersRow(active) }
+            }
 
             Section("Appearance") {
                 ThemeSelector(settings.theme, onTheme, Modifier.padding(16.dp))
@@ -306,19 +357,6 @@ internal fun SettingsContent(
                     // Unknown (still loading) is not empty: clearing waits for the load.
                     enabled = threadCount != 0,
                     onClick = { confirmClear = true },
-                )
-            }
-
-            Section("Account") {
-                SettingRow(
-                    icon = Icons.AutoMirrored.Outlined.Logout,
-                    title = session?.let { "Sign out of ${it.provider.label}" } ?: "Sign out",
-                    tint = colors.danger,
-                    enabled = !signingOut,
-                    onClick = { confirmSignOut = true },
-                    trailing = {
-                        if (signingOut) CircularProgressIndicator(Modifier.size(18.dp), color = colors.textMuted, strokeWidth = 2.dp)
-                    },
                 )
             }
 
@@ -364,85 +402,130 @@ internal fun SettingsContent(
             onDismiss = { confirmClear = false },
         )
     }
-    if (confirmSignOut) {
+    val signOutOf = confirmSignOut?.let { name -> providers.firstOrNull { it.provider.name == name && it.session != null } }
+    if (signOutOf != null) {
         ConfirmDialog(
-            title = session?.let { "Sign out of ${it.provider.label}?" } ?: "Sign out?",
-            text = signOutText(session),
+            title = "Sign out of ${signOutOf.provider.label}?",
+            text = signOutText(signOutOf.session),
             confirmLabel = "Sign out",
             onConfirm = {
-                confirmSignOut = false
-                onSignOut()
+                confirmSignOut = null
+                onSignOut(signOutOf.provider)
             },
-            onDismiss = { confirmSignOut = false },
+            onDismiss = { confirmSignOut = null },
         )
     }
     if (showLicenses) LicensesSheet(onDismiss = { showLicenses = false })
 }
 
-/** Who is signed in, with which provider, and where that sends questions. */
+/**
+ * One provider. Signed in: its session line, selectable to make it the active one, and Sign out.
+ * Not signed in: the whole row opens its sign-in.
+ */
 @Composable
-private fun AccountCard(session: Session) {
+private fun ProviderRow(
+    status: ProviderStatus,
+    signingOut: Boolean,
+    signOutEnabled: Boolean,
+    onSelect: () -> Unit,
+    onSignOut: () -> Unit,
+    onSignIn: () -> Unit,
+) {
     val colors = AppTheme.colors
-    Card {
-        BoxWithConstraints {
-            // Like ErrorNotice: when the card is narrow for the font scale, the key goes under the
-            // provider name instead of squeezing it until words break.
-            val stacked = maxWidth < 300.dp * LocalDensity.current.fontScale
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                when (session) {
-                    is Session.Account -> AccountAvatar(session, 48.dp)
-                    is Session.ApiKey -> Box(
-                        Modifier.size(48.dp).clip(CircleShape).background(colors.accentSoft),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Outlined.Key, contentDescription = null, tint = colors.accent, modifier = Modifier.size(22.dp))
+    val session = status.session
+    val active = status.active
+    BoxWithConstraints {
+        // Like the version row: when the row is narrow for the font scale, the action goes under
+        // the text instead of squeezing it until words break.
+        val stacked = maxWidth < 300.dp * LocalDensity.current.fontScale
+        val interaction = if (session != null) {
+            Modifier
+                .selectable(selected = active, role = Role.RadioButton, onClick = onSelect)
+                .semantics { if (active) stateDescription = "Active" }
+        } else {
+            Modifier.clickable(role = Role.Button, onClickLabel = "Sign in", onClick = onSignIn)
+        }
+        val action: @Composable () -> Unit = {
+            if (session != null) {
+                TextButton(onClick = onSignOut, enabled = signOutEnabled) {
+                    if (signingOut) {
+                        CircularProgressIndicator(Modifier.size(16.dp), color = colors.textMuted, strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
                     }
+                    Text(
+                        "Sign out",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.danger.copy(alpha = if (signOutEnabled) 1f else 0.45f),
+                    )
                 }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    val headline = sessionHeadline(session)
-                    // Provider names are long in a monospace face; wrap them rather than cut them at large font scales.
-                    Text(headline.title, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(2.dp))
-                    Text(headline.subtitle, style = MaterialTheme.typography.bodyMedium, color = colors.textMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    if (session is Session.ApiKey && stacked) {
-                        Spacer(Modifier.height(6.dp))
-                        KeyPreview(session.keyPreview)
-                    }
-                }
-                if (session is Session.ApiKey && !stacked) {
-                    Spacer(Modifier.width(8.dp))
-                    KeyPreview(session.keyPreview)
-                }
+            } else {
+                Text(
+                    "Sign in",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.accent,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
             }
         }
-        RowDivider()
-        val route = answerRoute(session)
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.Top) {
-            Icon(route.icon, contentDescription = null, tint = colors.accent, modifier = Modifier.padding(top = 2.dp).size(20.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .then(interaction)
+                .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ProviderMark(
+                status.provider,
+                size = 32.dp,
+                container = if (active) colors.accent else colors.surfaceSunken,
+                content = if (active) colors.onAccent else colors.textMuted,
+            )
             Spacer(Modifier.width(14.dp))
-            Column {
-                Text("Answers · ${route.title}", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
-                Spacer(Modifier.height(4.dp))
-                Text(route.explanation, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        status.provider.label,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (active) {
+                        Spacer(Modifier.width(6.dp))
+                        Icon(Icons.Outlined.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                    }
+                }
+                Text(
+                    session?.let(::sessionLine) ?: "Not signed in",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (stacked) action()
+            }
+            if (!stacked) {
+                Spacer(Modifier.width(8.dp))
+                action()
             }
         }
     }
 }
 
+/** Where the active provider sends questions. */
 @Composable
-private fun KeyPreview(preview: String) {
+private fun AnswersRow(session: Session) {
     val colors = AppTheme.colors
-    Text(
-        preview,
-        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMono),
-        color = colors.textMuted,
-        maxLines = 1,
-        modifier = Modifier
-            .clip(MaterialTheme.shapes.small)
-            .background(colors.surfaceSunken)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-    )
+    val route = answerRoute(session)
+    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.Top) {
+        Icon(route.icon, contentDescription = null, tint = colors.accent, modifier = Modifier.padding(top = 2.dp).size(20.dp))
+        Spacer(Modifier.width(14.dp))
+        Column {
+            Text(route.title, style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+            Spacer(Modifier.height(4.dp))
+            Text(route.explanation, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+        }
+    }
 }
 
 private class AnswerRoute(val icon: ImageVector, val title: String, val explanation: String)
@@ -474,35 +557,6 @@ private fun answerRoute(session: Session): AnswerRoute = when (session.provider)
         "Questions go to api.search.brave.com. When this key's plan includes Answers, Brave writes a cited answer; " +
             "otherwise you get the top search results. Each question counts toward the plan's usage.",
     )
-}
-
-/**
- * Profile picture when the provider sent one, drawn over the initial so loading and failure show
- * the letter. With no profile at all (a Parallel account) the provider's mark stands in.
- */
-@Composable
-private fun AccountAvatar(session: Session.Account, size: Dp) {
-    val colors = AppTheme.colors
-    val initial = (session.displayName ?: session.email)?.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()
-    val avatar = session.avatarUrl?.takeIf { it.isNotBlank() }
-    if (initial == null && avatar == null) {
-        ProviderMark(session.provider, size)
-        return
-    }
-    Box(
-        Modifier.size(size).clip(CircleShape).background(colors.accentSoft),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text((initial ?: session.provider.label.first()).toString(), style = MaterialTheme.typography.titleLarge, color = colors.accent)
-        if (avatar != null) {
-            AsyncImage(
-                model = avatar,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(size).clip(CircleShape),
-            )
-        }
-    }
 }
 
 @Composable
@@ -720,11 +774,12 @@ private fun LicenseEntry(title: String, summary: String, text: String?) {
 }
 
 @Composable
-private fun SettingsPreview(theme: ThemeMode, session: Session, threadCount: Int = 12, signingOut: Boolean = false) {
+private fun SettingsPreview(theme: ThemeMode, auth: AuthState.SignedIn, threadCount: Int = 12, signingOut: Provider? = null) {
     AppTheme(theme) {
         Surface(color = MaterialTheme.colorScheme.background) {
             SettingsContent(
-                session = session,
+                providers = providerStatuses(auth),
+                active = auth.session,
                 settings = AppSettings(theme = theme, defaultMode = SearchMode.PRO),
                 threadCount = threadCount,
                 version = "0.1.0 (1)",
@@ -734,50 +789,34 @@ private fun SettingsPreview(theme: ThemeMode, session: Session, threadCount: Int
                 onTheme = {},
                 onDefaultMode = {},
                 onClearHistory = {},
+                onSwitch = {},
                 onSignOut = {},
+                onAddProvider = {},
             )
         }
     }
 }
 
-@Preview(name = "Settings · Exa account, light", widthDp = 393, heightDp = 1200)
-@Composable
-private fun SettingsExaAccountPreview() = SettingsPreview(
-    ThemeMode.LIGHT,
-    Session.Account(Provider.EXA, displayName = "Ada Lovelace", email = "ada@example.com", avatarUrl = null),
-)
+private val PreviewExa = Session.Account(Provider.EXA, displayName = "Ada Lovelace", email = "ada@example.com", avatarUrl = null)
+private val PreviewParallel = Session.Account(Provider.PARALLEL, displayName = null, email = null, avatarUrl = null)
+private val PreviewBrave = Session.ApiKey(Provider.BRAVE, keyPreview = "••••3b2a")
 
-@Preview(name = "Settings · Parallel account (no profile), dark", widthDp = 393, heightDp = 1200)
+@Preview(name = "Settings · Exa account only, light", widthDp = 393, heightDp = 1200)
+@Composable
+private fun SettingsExaAccountPreview() = SettingsPreview(ThemeMode.LIGHT, AuthState.SignedIn(PreviewExa))
+
+@Preview(name = "Settings · three providers, Parallel active, dark", widthDp = 393, heightDp = 1200)
 @Composable
 private fun SettingsParallelAccountPreview() = SettingsPreview(
     ThemeMode.DARK,
-    Session.Account(Provider.PARALLEL, displayName = null, email = null, avatarUrl = null),
+    AuthState.SignedIn(PreviewParallel, listOf(PreviewExa, PreviewParallel, PreviewBrave)),
 )
 
-@Preview(name = "Settings · Brave Search key, dark, small", widthDp = 360, heightDp = 1200)
+@Preview(name = "Settings · signing out of Brave Search, small, large font", widthDp = 320, heightDp = 1400, fontScale = 2f)
 @Composable
 private fun SettingsBraveKeyPreview() = SettingsPreview(
     ThemeMode.DARK,
-    Session.ApiKey(Provider.BRAVE, keyPreview = "••••3b2a"),
+    AuthState.SignedIn(PreviewBrave, listOf(PreviewExa, PreviewBrave)),
     threadCount = 0,
-    signingOut = true,
+    signingOut = Provider.BRAVE,
 )
-
-/** Every account card the app can show, for a side-by-side check of the copy. */
-@Preview(name = "Account cards", widthDp = 393, heightDp = 1400)
-@Composable
-private fun AccountCardsPreview() {
-    AppTheme(ThemeMode.LIGHT) {
-        Surface(color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                listOf(
-                    Session.Account(Provider.EXA, "Ada Lovelace", "ada@example.com", null),
-                    Session.ApiKey(Provider.EXA, "••••9f2c"),
-                    Session.Account(Provider.PARALLEL, null, null, null),
-                    Session.ApiKey(Provider.PARALLEL, "••••a41d"),
-                    Session.ApiKey(Provider.BRAVE, "••••3b2a"),
-                ).forEach { AccountCard(it) }
-            }
-        }
-    }
-}
