@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.preferencesOf
 import com.searchapk.app.core.AppSettings
+import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.ThemeMode
 import java.io.File
@@ -81,6 +82,45 @@ class SettingsRepositoryImplTest {
         }
 
         assertEquals(AppSettings(ThemeMode.SYSTEM, SearchMode.PRO), open().settings.value)
+    }
+
+    @Test
+    fun aStoreFromBeforeTheSettingKeepsBraveAnswersUnsaved() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scopes += it }
+        PreferenceDataStoreFactory.create(scope = scope, produceFile = ::file).edit {
+            it[SettingsRepositoryImpl.THEME] = "DARK"
+        }
+
+        assertEquals(setOf(Provider.BRAVE), open().settings.value.unsavedProviders)
+    }
+
+    @Test
+    fun unsavedProvidersPersist() = runBlocking {
+        val first = open()
+        first.update { it.copy(unsavedProviders = setOf(Provider.EXA, Provider.PARALLEL)) }
+        first.settings.first { it.unsavedProviders == setOf(Provider.EXA, Provider.PARALLEL) }
+
+        assertEquals(setOf(Provider.EXA, Provider.PARALLEL), open().settings.value.unsavedProviders)
+    }
+
+    @Test
+    fun savingEveryProviderStaysSavingEveryProvider() = runBlocking {
+        val first = open()
+        first.update { it.copy(unsavedProviders = emptySet()) }
+        first.update { it.copy(theme = ThemeMode.LIGHT) }
+        first.settings.first { it.theme == ThemeMode.LIGHT }
+
+        assertEquals(AppSettings(theme = ThemeMode.LIGHT, unsavedProviders = emptySet()), open().settings.value)
+    }
+
+    @Test
+    fun anUnknownStoredProviderIsIgnored() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scopes += it }
+        PreferenceDataStoreFactory.create(scope = scope, produceFile = ::file).edit {
+            it[SettingsRepositoryImpl.UNSAVED_PROVIDERS] = setOf("EXA", "GOOGLE")
+        }
+
+        assertEquals(setOf(Provider.EXA), open().settings.value.unsavedProviders)
     }
 
     @Test

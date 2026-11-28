@@ -8,8 +8,10 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.searchapk.app.core.AppSettings
+import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.SettingsRepository
 import com.searchapk.app.core.ThemeMode
@@ -84,6 +86,7 @@ class SettingsRepositoryImpl internal constructor(
             val next = transform(prefs.toSettings())
             prefs[THEME] = next.theme.name
             prefs[DEFAULT_MODE] = next.defaultMode.name
+            prefs[UNSAVED_PROVIDERS] = next.unsavedProviders.mapTo(HashSet()) { it.name }
         }
     }
 
@@ -93,6 +96,10 @@ class SettingsRepositoryImpl internal constructor(
             theme = this[THEME]?.let { name -> ThemeMode.entries.firstOrNull { it.name == name } } ?: defaults.theme,
             defaultMode = this[DEFAULT_MODE]?.let { name -> SearchMode.entries.firstOrNull { it.name == name } }
                 ?: defaults.defaultMode,
+            // Absent (an install from before the setting): the default. Empty: every provider is kept.
+            unsavedProviders = this[UNSAVED_PROVIDERS]
+                ?.mapNotNullTo(HashSet()) { name -> Provider.entries.firstOrNull { it.name == name } }
+                ?: defaults.unsavedProviders,
         )
     }
 
@@ -103,5 +110,6 @@ class SettingsRepositoryImpl internal constructor(
         const val READ_RETRY_MAX_DELAY_MS = 30_000L
         val THEME = stringPreferencesKey("theme")
         val DEFAULT_MODE = stringPreferencesKey("default_mode")
+        val UNSAVED_PROVIDERS = stringSetPreferencesKey("unsaved_providers")
     }
 }
