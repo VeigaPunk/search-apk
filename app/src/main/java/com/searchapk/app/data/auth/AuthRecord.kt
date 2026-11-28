@@ -50,7 +50,7 @@ internal data class StoredSession(
 /**
  * Reads an [AuthRecord] written by any version. Up to 0.4.0 the record held one session at its
  * top level (`apiKey` or `tokens`, with `profile`): it becomes the only session, and the active one,
- * unless the record also holds `sessions`, which then win.
+ * unless the record also holds `sessions`, which then win even when empty.
  *
  * A provider this version does not know (a later version may add one) is left out wherever it
  * appears, with its session, client or sign-in attempt, instead of making the whole record
@@ -70,7 +70,7 @@ internal object AuthRecordSerializer : JsonTransformingSerializer<AuthRecord>(Au
     private fun withSessions(record: JsonObject): JsonObject {
         if (singleSessionFields.none { it in record }) return record
         val rest = record - singleSessionFields
-        if ((record["sessions"] as? JsonObject)?.isNotEmpty() == true) return JsonObject(rest)
+        if ("sessions" in record) return JsonObject(rest)
         val provider = listOf("apiKey", "tokens").firstNotNullOfOrNull { (record[it] as? JsonObject)?.get("provider") as? JsonPrimitive }
             ?: return JsonObject(rest)
         val session = JsonObject(record.filterKeys { it in singleSessionFields })

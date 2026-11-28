@@ -201,4 +201,17 @@ class AuthRecordTest {
             decode(stored),
         )
     }
+
+    @Test
+    fun emptySessionsWinOverATopLevelSessionBesideThem() {
+        val staleKey = """{"sessions":{},"apiKey":{"provider":"EXA","key":"obsolete"}}"""
+        val staleTokens = """
+            {"sessions":{},"tokens":{"provider":"EXA","accessToken":"access-0","refreshToken":"refresh-0","expiresAt":1800003600000,
+            "clientId":"mcp_test","tokenEndpoint":"https://auth.exa.ai/oauth/token"},"profile":{"displayName":"Ada Lovelace"},
+            "clients":{"EXA":{"clientId":"mcp_test","registrationEndpoint":"https://auth.exa.ai/oauth/register"}}}
+        """.trimIndent()
+
+        assertEquals("signed out stays signed out", AuthRecord(), decode(staleKey))
+        assertEquals(AuthRecord(clients = mapOf(Provider.EXA to exaClient)), decode(staleTokens))
+    }
 }
