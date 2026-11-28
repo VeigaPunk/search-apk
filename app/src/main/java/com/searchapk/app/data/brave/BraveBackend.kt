@@ -13,6 +13,7 @@ import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Source
 import com.searchapk.app.data.AnswerLanguage
+import com.searchapk.app.data.historyFor
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
@@ -506,7 +507,7 @@ class BraveBackend(
         val budget = MAX_QUERY_LENGTH - suffix.length
         val sections = ArrayDeque<String>()
         var used = header.length
-        for (turn in request.history.takeLast(MAX_HISTORY_TURNS).asReversed()) {
+        for (turn in request.historyFor(Provider.BRAVE).takeLast(MAX_HISTORY_TURNS).asReversed()) {
             val section = buildString {
                 append("Q: ").append(turn.query.trim())
                 val answer = turn.answer.trim()

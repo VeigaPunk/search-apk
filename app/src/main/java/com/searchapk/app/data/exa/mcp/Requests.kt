@@ -3,9 +3,11 @@ package com.searchapk.app.data.exa.mcp
 import com.searchapk.app.core.AskRequest
 import com.searchapk.app.core.DiscoverTopic
 import com.searchapk.app.core.Focus
+import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Turn
 import com.searchapk.app.data.AnswerLanguage
+import com.searchapk.app.data.historyFor
 import com.searchapk.app.data.threads.stripHistoryCitations
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -102,7 +104,7 @@ internal object Requests {
     }
 
     fun agentQuery(request: AskRequest): String = buildString {
-        val earlier = request.history.filter { it.query.isNotBlank() }.takeLast(HISTORY_TURNS)
+        val earlier = request.historyFor(Provider.EXA).filter { it.query.isNotBlank() }.takeLast(HISTORY_TURNS)
         if (earlier.isNotEmpty()) {
             append("Conversation so far (oldest first):\n")
             earlier.forEach { turn ->

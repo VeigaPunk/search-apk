@@ -8,6 +8,7 @@ import com.searchapk.app.core.AuthRepository
 import com.searchapk.app.core.AuthState
 import com.searchapk.app.core.Credential
 import com.searchapk.app.core.Provider
+import com.searchapk.app.core.Source
 import com.searchapk.app.core.DiscoverTopic
 import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.Focus
@@ -372,6 +373,32 @@ class ApiExaBackendTest {
     }
 
     @Test
+    fun anotherProvidersTurnsAreSentAsQuestionsOnly() = runTest {
+        val history = listOf(
+            turn(1, "brave question", "BRAVE-ANSWER-TEXT", Provider.BRAVE)
+                .copy(sources = listOf(Source("https://brave.example", "BRAVE-SOURCE")), related = listOf("BRAVE-RELATED")),
+            turn(2, "old question", "UNKNOWN-ANSWER-TEXT", provider = null),
+            turn(3, "exa question", "exa answer"),
+        )
+        server.enqueue(sseResponse(sseData(textChunk("ok"))))
+        server.enqueue(errorResponse(500))
+
+        backend().ask(askRequest(history = history)).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            assertEquals(AnswerEvent.TextDelta("ok"), awaitItem())
+            awaitComplete()
+        }
+
+        val query = server.takeRequest().bodyJson().getString("query")
+        assertEquals(
+            "Earlier in this conversation:\n\nQ: brave question\n\nQ: old question\n\nQ: exa question\nA: exa answer\n\n" +
+                "Follow-up question: What is Exa?",
+            query,
+        )
+        server.takeRequest() // the related call
+    }
+
+    @Test
     fun relatedQuestionsComeFromASecondAnswerCall() = runTest {
         server.enqueue(sseResponse(sseData(textChunk("answer"))))
         server.enqueue(
@@ -633,15 +660,16 @@ class ApiExaBackendTest {
         mode: SearchMode = SearchMode.SEARCH,
         focus: Focus = Focus.WEB,
         history: List<Turn> = emptyList(),
-    ) = AskRequest("What is Exa?", history, mode, focus)
+    ) = AskRequest("What is Exa?", history, mode, focus, Provider.EXA)
 
-    private fun turn(index: Int, query: String, answer: String) = Turn(
+    private fun turn(index: Int, query: String, answer: String, provider: Provider? = Provider.EXA) = Turn(
         id = "turn-$index",
         query = query,
         mode = SearchMode.SEARCH,
         focus = Focus.WEB,
         createdAt = index.toLong(),
         answer = answer,
+        provider = provider,
     )
 
     private fun sseData(vararg payloads: String): String = buildString {

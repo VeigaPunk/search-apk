@@ -27,16 +27,26 @@ import org.junit.Test
 
 class RoutingBackendTest {
 
-    private class FakeAuth(var credential: Credential?) : AuthRepository {
+    /** [signedIn] credentials, one per provider; the first is active until [switchTo]. */
+    private class FakeAuth(vararg signedIn: Credential) : AuthRepository {
+        val credentials = signedIn.associateBy { it.provider }.toMutableMap()
+        var active: Provider? = signedIn.firstOrNull()?.provider
         override val state: StateFlow<AuthState> = MutableStateFlow(AuthState.SignedOut)
         override suspend fun signInWithAccount(provider: Provider, activity: Activity): Session.Account = error("unused")
         override suspend fun signInWithApiKey(provider: Provider, key: String): Session.ApiKey = error("unused")
-        override suspend fun switchTo(provider: Provider) = Unit
-        override suspend fun signOut(provider: Provider) = Unit
+        override suspend fun switchTo(provider: Provider) {
+            active = provider
+        }
+        override suspend fun signOut(provider: Provider) {
+            credentials -= provider
+        }
         override suspend fun signOut() = Unit
         override suspend fun credential(forceRefresh: Boolean): Credential =
-            credential ?: throw SearchException(SearchException.Kind.UNAUTHORIZED, "Signed out")
-        override suspend fun credential(provider: Provider, forceRefresh: Boolean): Credential = error("routing asks for the active credential")
+            credential(active ?: throw signedOut(), forceRefresh)
+        override suspend fun credential(provider: Provider, forceRefresh: Boolean): Credential =
+            credentials[provider] ?: throw signedOut()
+
+        private fun signedOut() = SearchException(SearchException.Kind.UNAUTHORIZED, "Signed out")
     }
 
     private class FakeBackend(private val name: String) : SearchBackend {
@@ -44,7 +54,7 @@ class RoutingBackendTest {
         override suspend fun discover(topic: DiscoverTopic) = listOf(DiscoverItem(title = name, url = "https://$name.test"))
     }
 
-    private val request = AskRequest("q", emptyList(), SearchMode.SEARCH, Focus.WEB)
+    private fun request(provider: Provider?) = AskRequest("q", emptyList(), SearchMode.SEARCH, Focus.WEB, provider)
     private val exaApi = FakeBackend("exa-api")
     private val exaMcp = FakeBackend("exa-mcp")
     private val parallel = FakeBackend("parallel")
@@ -59,7 +69,7 @@ class RoutingBackendTest {
     @Test
     fun exaApiKeyRoutesToApi() = runTest {
         val routing = routing(FakeAuth(Credential.ApiKey(Provider.EXA, "k")))
-        routing.ask(request).test {
+        routing.ask(request(Provider.EXA)).test {
             assertEquals(AnswerEvent.TextDelta("exa-api"), awaitItem())
             awaitComplete()
         }
@@ -69,7 +79,7 @@ class RoutingBackendTest {
     @Test
     fun exaBearerRoutesToMcp() = runTest {
         val routing = routing(FakeAuth(Credential.Bearer(Provider.EXA, "t")))
-        routing.ask(request).test {
+        routing.ask(request(Provider.EXA)).test {
             assertEquals(AnswerEvent.TextDelta("exa-mcp"), awaitItem())
             awaitComplete()
         }
@@ -91,20 +101,35 @@ class RoutingBackendTest {
     fun routeIsChosenPerCall() = runTest {
         val auth = FakeAuth(Credential.ApiKey(Provider.EXA, "k"))
         val routing = routing(auth)
-        val flow = routing.ask(request) // cold: nothing is chosen until collected
-        auth.credential = Credential.Bearer(Provider.PARALLEL, "t")
+        val flow = routing.ask(request(Provider.EXA)) // cold: nothing is chosen until collected
+        auth.credentials[Provider.EXA] = Credential.Bearer(Provider.EXA, "t")
         flow.test {
-            assertEquals(AnswerEvent.TextDelta("parallel"), awaitItem())
+            assertEquals(AnswerEvent.TextDelta("exa-mcp"), awaitItem())
             awaitComplete()
         }
     }
 
     @Test
+    fun aQuestionGoesToItsTaggedProviderAndDiscoverToTheActiveOne() = runTest {
+        val auth = FakeAuth(Credential.ApiKey(Provider.EXA, "k"), Credential.ApiKey(Provider.BRAVE, "b"))
+        val routing = routing(auth)
+        auth.switchTo(Provider.BRAVE)
+
+        routing.ask(request(Provider.EXA)).test {
+            assertEquals(AnswerEvent.TextDelta("exa-api"), awaitItem())
+            awaitComplete()
+        }
+        assertEquals("brave", routing.discover(DiscoverTopic.TOP).single().title)
+    }
+
+    @Test
     fun signedOutFailsWithUnauthorized() = runTest {
-        val routing = routing(FakeAuth(null))
-        routing.ask(request).test {
-            val error = awaitError()
-            assertSame(SearchException.Kind.UNAUTHORIZED, (error as SearchException).kind)
+        val routing = routing(FakeAuth())
+        for (provider in listOf(null, Provider.EXA)) {
+            routing.ask(request(provider)).test {
+                val error = awaitError()
+                assertSame(SearchException.Kind.UNAUTHORIZED, (error as SearchException).kind)
+            }
         }
         try {
             routing.discover(DiscoverTopic.TOP)

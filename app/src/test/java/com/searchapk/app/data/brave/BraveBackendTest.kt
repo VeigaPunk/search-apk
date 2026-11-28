@@ -180,6 +180,30 @@ class BraveBackendTest {
     }
 
     @Test
+    fun anotherProvidersTurnsAreSentAsQuestionsOnly() = runTest {
+        server.enqueue(sseResponse(sseData(textChunk("ok"))))
+        val history = listOf(
+            turn(1, "exa question", "EXA-ANSWER-TEXT", Provider.EXA)
+                .copy(sources = listOf(Source("https://exa.example", "EXA-SOURCE")), related = listOf("EXA-RELATED")),
+            turn(2, "old question", "UNKNOWN-ANSWER-TEXT", provider = null),
+            turn(3, "brave question", "brave answer"),
+        )
+
+        backend().ask(askRequest(query = "follow-up", history = history)).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            assertEquals(AnswerEvent.TextDelta("ok"), awaitItem())
+            awaitComplete()
+        }
+
+        val messages = server.takeRequest().bodyJson().getJSONArray("messages")
+        assertEquals(1, messages.length())
+        val content = messages.getJSONObject(0).getString("content")
+        assertTrue(content, content.contains("Q: exa question\n\nQ: old question\n\nQ: brave question\nA: brave answer\n\nFollow-up question: follow-up"))
+        assertFalse(content, content.contains("EXA-"))
+        assertFalse(content, content.contains("UNKNOWN-"))
+    }
+
+    @Test
     fun streamsTextCitationSourcesAndIgnoresUsage() = runTest {
         val url = "https://www.example.com/news/lady-gaga-discography.html"
         val citation = citation(
@@ -670,15 +694,16 @@ class BraveBackendTest {
         mode: SearchMode = SearchMode.SEARCH,
         focus: Focus = Focus.WEB,
         history: List<Turn> = emptyList(),
-    ) = AskRequest(query, history, mode, focus)
+    ) = AskRequest(query, history, mode, focus, Provider.BRAVE)
 
-    private fun turn(index: Int, query: String, answer: String) = Turn(
+    private fun turn(index: Int, query: String, answer: String, provider: Provider? = Provider.BRAVE) = Turn(
         id = "turn-$index",
         query = query,
         mode = SearchMode.SEARCH,
         focus = Focus.WEB,
         createdAt = index.toLong(),
         answer = answer,
+        provider = provider,
     )
 
     private fun sseData(vararg payloads: String): String = buildString {

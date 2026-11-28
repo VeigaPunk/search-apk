@@ -382,6 +382,34 @@ class ParallelBackendTest {
     }
 
     @Test
+    fun anotherProvidersTurnsAreSentAsQuestionsOnly() = runTest {
+        val history = listOf(
+            turn(1, "brave question", "BRAVE-ANSWER-TEXT", Provider.BRAVE)
+                .copy(sources = listOf(Source("https://brave.example", "BRAVE-SOURCE")), related = listOf("BRAVE-RELATED")),
+            turn(2, "old question", "UNKNOWN-ANSWER-TEXT", provider = null),
+            turn(3, "parallel question", "parallel answer"),
+        )
+        server.enqueue(sseResponse(answerStream("ok")))
+        server.enqueue(errorResponse(500))
+
+        backend().ask(askRequest(query = "What next?", history = history)).toList()
+
+        val input = server.takeRequest().bodyJson().getJSONArray("input")
+        val messages = (0 until input.length()).map { input.getJSONObject(it).let { m -> m.getString("role") to m.getString("content") } }
+        assertEquals(
+            listOf(
+                "user" to "brave question",
+                "user" to "old question",
+                "user" to "parallel question",
+                "assistant" to "parallel answer",
+                "user" to "What next?",
+            ),
+            messages,
+        )
+        server.takeRequest()
+    }
+
+    @Test
     fun parallelCredentialsUseTheApiKeyHeader() = runTest {
         server.enqueue(sseResponse(answerStream("api key")))
         server.enqueue(errorResponse(500))
@@ -915,15 +943,16 @@ class ParallelBackendTest {
         mode: SearchMode = SearchMode.SEARCH,
         focus: Focus = Focus.WEB,
         history: List<Turn> = emptyList(),
-    ) = AskRequest(query, history, mode, focus)
+    ) = AskRequest(query, history, mode, focus, Provider.PARALLEL)
 
-    private fun turn(index: Int, query: String, answer: String) = Turn(
+    private fun turn(index: Int, query: String, answer: String, provider: Provider? = Provider.PARALLEL) = Turn(
         id = "turn-$index",
         query = query,
         mode = SearchMode.SEARCH,
         focus = Focus.WEB,
         createdAt = index.toLong(),
         answer = answer,
+        provider = provider,
     )
 
     private fun sseEvent(type: String, json: String): String = "event: $type\ndata: $json\n\n"

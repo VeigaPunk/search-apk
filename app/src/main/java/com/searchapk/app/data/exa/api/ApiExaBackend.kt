@@ -13,6 +13,7 @@ import com.searchapk.app.core.Focus
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Source
 import com.searchapk.app.data.AnswerLanguage
+import com.searchapk.app.data.historyFor
 import com.searchapk.app.data.publishedInstant
 import java.io.IOException
 import java.time.Instant
@@ -388,7 +389,7 @@ class ApiExaBackend(
         val budget = MAX_QUERY_LENGTH - suffix.length
         val sections = ArrayDeque<String>()
         var used = header.length
-        for (turn in request.history.takeLast(3).asReversed()) {
+        for (turn in request.historyFor(Provider.EXA).takeLast(3).asReversed()) {
             val section = buildString {
                 append("Q: ").append(turn.query.trim())
                 val answer = turn.answer.trim()

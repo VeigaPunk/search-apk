@@ -3,6 +3,7 @@ package com.searchapk.app
 import android.content.Context
 import android.util.Log
 import com.searchapk.app.core.AuthRepository
+import com.searchapk.app.core.AuthState
 import com.searchapk.app.core.SearchBackend
 import com.searchapk.app.core.SettingsRepository
 import com.searchapk.app.core.ThreadEngine
@@ -12,6 +13,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 
@@ -58,7 +60,9 @@ class AppContainer(context: Context) {
         brave = com.searchapk.app.data.brave.BraveBackend(providerHttp, json, auth),
     )
     val threads: ThreadRepository = com.searchapk.app.data.threads.ThreadRepositoryImpl(context, json, appScope)
-    val engine: ThreadEngine = com.searchapk.app.data.threads.ThreadEngineImpl(threads, backend, appScope)
+    val engine: ThreadEngine = com.searchapk.app.data.threads.ThreadEngineImpl(threads, backend, appScope) {
+        (auth.state.first { it != AuthState.Loading } as? AuthState.SignedIn)?.session?.provider
+    }
 }
 
 internal fun OkHttpClient.forProviderRequests(): OkHttpClient =

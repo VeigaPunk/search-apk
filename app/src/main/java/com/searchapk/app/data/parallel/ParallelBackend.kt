@@ -13,6 +13,7 @@ import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Source
 import com.searchapk.app.data.AnswerLanguage
+import com.searchapk.app.data.historyFor
 import com.searchapk.app.data.threads.stripHistoryCitations
 import java.io.IOException
 import java.time.Instant
@@ -208,7 +209,7 @@ class ParallelBackend(
     private fun inputFor(request: AskRequest, instructions: String): JsonElement {
         if (request.history.isEmpty()) return JsonPrimitive(request.query.take(MAX_QUERY_LENGTH))
 
-        val turns = request.history.takeLast(MAX_HISTORY_TURNS).map { turn ->
+        val turns = request.historyFor(Provider.PARALLEL).takeLast(MAX_HISTORY_TURNS).map { turn ->
             buildList {
                 add("user" to turn.query.trim())
                 val answer = historyAnswer(turn.answer, turn.sources.size)

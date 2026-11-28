@@ -124,10 +124,18 @@ data class SearchThread(
 
 data class AskRequest(
     val query: String,
-    /** Earlier turns of the same thread, oldest first; empty for a new thread. */
+    /**
+     * Earlier turns of the same thread, oldest first; empty for a new thread. A backend sends only
+     * the questions of turns another provider answered (or whose provider is unknown).
+     */
     val history: List<Turn>,
     val mode: SearchMode,
     val focus: Focus,
+    /**
+     * The provider the question goes to, fixed when its turn was created (the active one then), so
+     * the turn's tag and the route cannot disagree. Null when no provider was signed in.
+     */
+    val provider: Provider?,
 )
 
 sealed interface AnswerEvent {

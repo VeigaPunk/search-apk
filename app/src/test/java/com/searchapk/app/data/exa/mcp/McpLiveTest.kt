@@ -6,6 +6,7 @@ import com.searchapk.app.core.AskRequest
 import com.searchapk.app.core.DiscoverTopic
 import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.Focus
+import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchMode
 import java.time.Instant
 import java.util.concurrent.TimeUnit
@@ -38,7 +39,7 @@ class McpLiveTest {
         val tools = client.tools()
         assertTrue(tools.keys.toString(), WEB_SEARCH in tools)
 
-        val request = AskRequest("How do lithium-ion batteries degrade over time?", emptyList(), SearchMode.SEARCH, Focus.WEB)
+        val request = AskRequest("How do lithium-ion batteries degrade over time?", emptyList(), SearchMode.SEARCH, Focus.WEB, Provider.EXA)
         val sources = SearchResults.parseWebSearch(client.callTool(WEB_SEARCH, Requests.webSearch(request, tools[WEB_SEARCH])).text)
 
         println("live web_search_exa: ${sources.size} sources")
@@ -63,7 +64,7 @@ class McpLiveTest {
     @Test
     fun keylessAskShowsSourcesThenNeedsAnAccountForTheAgent() = runTest(timeout = 60.seconds) {
         val backend = McpExaBackend(http, testJson, endpoint, keyless)
-        backend.ask(AskRequest("What is the tallest building in Europe?", emptyList(), SearchMode.FAST, Focus.WEB)).test(timeout = 30.seconds) {
+        backend.ask(AskRequest("What is the tallest building in Europe?", emptyList(), SearchMode.FAST, Focus.WEB, Provider.EXA)).test(timeout = 30.seconds) {
             assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
             val sources = (awaitItem() as AnswerEvent.Sources).sources
             println("live ask: ${sources.size} early sources, first ${sources.first().url}")

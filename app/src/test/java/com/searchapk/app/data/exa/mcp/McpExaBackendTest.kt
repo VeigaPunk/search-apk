@@ -43,7 +43,7 @@ class McpExaBackendTest {
     private val server = FakeMcpServer()
     private val auth = FakeAuth()
     private val clock = Clock.fixed(Instant.parse("2026-11-21T23:30:00Z"), ZoneOffset.UTC)
-    private val question = AskRequest("How do lithium-ion batteries degrade over time?", emptyList(), SearchMode.SEARCH, Focus.WEB)
+    private val question = AskRequest("How do lithium-ion batteries degrade over time?", emptyList(), SearchMode.SEARCH, Focus.WEB, Provider.EXA)
 
     private fun backend() = McpExaBackend(
         OkHttpClient(),
@@ -232,9 +232,10 @@ class McpExaBackendTest {
             answer = "Sam Altman is the CEO of OpenAI [1]. " + "He co-founded the company in 2015. ".repeat(30),
             sources = listOf(Source("https://example.org", "Profile")),
             status = TurnStatus.COMPLETE,
+            provider = Provider.EXA,
         )
 
-        backend().ask(AskRequest("How old is he?", listOf(earlier), SearchMode.FAST, Focus.NEWS)).toList()
+        backend().ask(AskRequest("How old is he?", listOf(earlier), SearchMode.FAST, Focus.NEWS, Provider.EXA)).toList()
 
         val search = server.toolCalls(WEB_SEARCH).single().arguments!!
         assertEquals("Who is the CEO of OpenAI? How old is he?", search["query"].asString)
@@ -255,12 +256,34 @@ class McpExaBackendTest {
             id = "cited", query = "Example?", mode = SearchMode.SEARCH, focus = Focus.WEB, createdAt = 0,
             answer = "Fact [1]. items[0] `items[1]` [1](https://example.org) [2]\n\n~~~\nitems[1]\n~~~",
             sources = listOf(Source("https://example.org", "Example")),
+            provider = Provider.EXA,
         )
         val unsourced = earlier.copy(id = "unsourced", answer = "Keep [1].", sources = emptyList())
         val query = Requests.agentQuery(question.copy(history = listOf(earlier, unsourced)))
 
         assertTrue(query.contains("Assistant: Fact. items[0] `items[1]` [1](https://example.org) [2] ~~~ items[1] ~~~\n"))
         assertTrue(query.contains("Assistant: Keep [1].\n"))
+    }
+
+    @Test
+    fun anotherProvidersTurnsAreSentAsQuestionsOnly() {
+        fun turn(id: String, query: String, answer: String, provider: Provider?) = Turn(
+            id = id, query = query, mode = SearchMode.SEARCH, focus = Focus.WEB, createdAt = 0, answer = answer,
+            sources = listOf(Source("https://example.org", "SOURCE-$id")), related = listOf("RELATED-$id"), provider = provider,
+        )
+        val history = listOf(
+            turn("parallel", "parallel question", "PARALLEL-ANSWER-TEXT", Provider.PARALLEL),
+            turn("old", "old question", "UNKNOWN-ANSWER-TEXT", null),
+            turn("exa", "exa question", "exa answer", Provider.EXA),
+        )
+
+        val query = Requests.agentQuery(question.copy(query = "What next?", history = history))
+
+        assertEquals(
+            "Conversation so far (oldest first):\nUser: parallel question\nUser: old question\nUser: exa question\n" +
+                "Assistant: exa answer\n\nFollow-up question: What next?",
+            query,
+        )
     }
 
     @Test

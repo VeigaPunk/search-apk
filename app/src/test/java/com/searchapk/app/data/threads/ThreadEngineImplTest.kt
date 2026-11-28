@@ -9,6 +9,7 @@ import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.Focus
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.SearchThread
+import com.searchapk.app.core.Provider
 import com.searchapk.app.core.Source
 import com.searchapk.app.core.ThreadRepository
 import com.searchapk.app.core.Turn
@@ -84,6 +85,9 @@ class ThreadEngineImplTest {
     private val a = Source(url = "https://a.example/one", title = "A")
     private val b = Source(url = "https://b.example/two", title = "B")
 
+    /** The provider the engine is told is active. */
+    private var active: Provider? = Provider.EXA
+
     /**
      * Stand-in for the application scope: runs on the test scheduler as foreground work (so
      * advanceUntilIdle drives it) without tying runTest's completion to answers left running.
@@ -92,6 +96,7 @@ class ThreadEngineImplTest {
         repo,
         backend,
         CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
+        activeProvider = { active },
         clock = { testScheduler.currentTime },
         flushIntervalMs = 80,
     )
@@ -300,6 +305,39 @@ class ThreadEngineImplTest {
         assertEquals(Focus.CODE, request.focus)
         assertEquals(listOf(first), request.history)
         engine.stop(id)
+    }
+
+    @Test
+    fun `a turn is tagged and routed with the provider active when it was asked`() = runTest {
+        val repo = MemoryRepository()
+        val backend = ScriptedBackend().then { emit(AnswerEvent.TextDelta("Exa's answer")) }
+        val id = engine(repo, backend).ask(null, "q", SearchMode.SEARCH, Focus.WEB)
+        // The user switches before the answer has started.
+        active = Provider.BRAVE
+        advanceUntilIdle()
+
+        assertEquals(Provider.EXA, backend.requests.single().provider)
+        assertEquals(Provider.EXA, repo.only(id).provider)
+    }
+
+    @Test
+    fun `a retry goes to the provider active now and retags the turn`() = runTest {
+        val repo = MemoryRepository()
+        val backend = ScriptedBackend()
+            .then { throw SearchException(SearchException.Kind.OUT_OF_CREDITS, "You're out of Exa credits.") }
+            .then { emit(AnswerEvent.TextDelta("Parallel's answer")) }
+        val engine = engine(repo, backend)
+        val id = engine.ask(null, "q", SearchMode.SEARCH, Focus.WEB)
+        advanceUntilIdle()
+        assertEquals(Provider.EXA, repo.only(id).provider)
+
+        active = Provider.PARALLEL
+        engine.retry(id, repo.only(id).id)
+        advanceUntilIdle()
+
+        assertEquals(listOf(Provider.EXA, Provider.PARALLEL), backend.requests.map { it.provider })
+        assertEquals(Provider.PARALLEL, repo.only(id).provider)
+        assertEquals("Parallel's answer", repo.only(id).answer)
     }
 
     @Test

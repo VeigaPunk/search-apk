@@ -8,6 +8,7 @@ import com.searchapk.app.core.Focus
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.SearchThread
 import com.searchapk.app.core.ThreadEngine
+import com.searchapk.app.core.Provider
 import com.searchapk.app.core.ThreadRepository
 import com.searchapk.app.core.Turn
 import com.searchapk.app.core.TurnStatus
@@ -44,12 +45,18 @@ class ThreadEngineImpl internal constructor(
     private val threads: ThreadRepository,
     private val backend: SearchBackend,
     private val scope: CoroutineScope,
+    /** The provider new questions go to; null when nobody is signed in. */
+    private val activeProvider: suspend () -> Provider?,
     private val clock: () -> Long,
     private val flushIntervalMs: Long,
 ) : ThreadEngine {
 
-    constructor(threads: ThreadRepository, backend: SearchBackend, appScope: CoroutineScope) :
-        this(threads, backend, appScope, System::currentTimeMillis, FLUSH_INTERVAL_MS)
+    constructor(
+        threads: ThreadRepository,
+        backend: SearchBackend,
+        appScope: CoroutineScope,
+        activeProvider: suspend () -> Provider?,
+    ) : this(threads, backend, appScope, activeProvider, System::currentTimeMillis, FLUSH_INTERVAL_MS)
 
     private val jobs = ConcurrentHashMap<String, Job>()
 
@@ -61,6 +68,8 @@ class ThreadEngineImpl internal constructor(
         require(text.isNotEmpty()) { "Query is blank" }
         if (threadId != null) jobs[threadId]?.cancelAndJoin()
 
+        // Decided once: the turn is tagged with the provider its request is routed to.
+        val provider = activeProvider()
         val now = clock()
         val turn = Turn(
             id = UUID.randomUUID().toString(),
@@ -69,6 +78,7 @@ class ThreadEngineImpl internal constructor(
             focus = focus,
             createdAt = now,
             status = TurnStatus.STREAMING,
+            provider = provider,
         )
         val thread = writeLock.withLock {
             val existing = threadId?.let(::find)
@@ -97,6 +107,8 @@ class ThreadEngineImpl internal constructor(
 
     override suspend fun retry(threadId: String, turnId: String) {
         jobs[threadId]?.cancelAndJoin()
+        // A retry goes to the provider active now, which may not be the one that failed.
+        val provider = activeProvider()
         val (turn, history) = writeLock.withLock {
             val thread = find(threadId) ?: return
             val index = thread.turns.indexOfFirst { it.id == turnId }
@@ -108,6 +120,7 @@ class ThreadEngineImpl internal constructor(
                 status = TurnStatus.STREAMING,
                 statusMessage = null,
                 error = null,
+                provider = provider,
             )
             threads.upsert(
                 thread.copy(
@@ -139,7 +152,7 @@ class ThreadEngineImpl internal constructor(
                             delay(flushIntervalMs)
                         }
                     }
-                    backend.ask(AskRequest(turn.query, history, turn.mode, turn.focus)).collect(buffer::apply)
+                    backend.ask(AskRequest(turn.query, history, turn.mode, turn.focus, turn.provider)).collect(buffer::apply)
                     writer.cancel()
                     deletion.cancel()
                 }
