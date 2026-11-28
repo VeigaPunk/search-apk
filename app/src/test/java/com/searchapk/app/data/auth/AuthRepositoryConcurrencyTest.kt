@@ -9,6 +9,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -252,5 +253,48 @@ class AuthRepositoryConcurrencyTest {
 
         assertEquals(AuthState.SignedIn(session), auth.state.value)
         assertEquals(setOf(Provider.PARALLEL), store.record.sessions.keys)
+    }
+
+    @Test
+    fun aNewAccountsRefreshDoesNotJoinTheReplacedAccountsRefresh() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        exa.token = { request ->
+            val form = request.form()
+            when {
+                form["grant_type"] == "authorization_code" -> jsonResponse(200, tokenJson("new", "new-refresh"))
+                form["refresh_token"] == "old-refresh" -> {
+                    started.complete(Unit)
+                    check(release.await(5, TimeUnit.SECONDS))
+                    jsonResponse(200, tokenJson("old-renewed", "old-rotated"))
+                }
+                else -> jsonResponse(200, tokenJson("renewed", "rotated"))
+            }
+        }
+        val expired = exaTokens(access = "old", refresh = "old-refresh").copy(expiresAt = 0)
+        val store = InMemoryAuthStore(AuthRecord(sessions = mapOf(Provider.EXA to StoredSession(tokens = expired)), active = Provider.EXA))
+        val auth = repo(store)
+
+        // Account A's refresh hangs at the server.
+        val old = async { runCatching { auth.credential(Provider.EXA) } }
+        val retry = try {
+            withTimeout(5_000) { started.await() }
+            // Meanwhile the user signs in to another Exa account, B.
+            val browser = FakeBrowser()
+            val signIn = async { auth.authorize(Provider.EXA, browser) }
+            val state = browser.opened.await().toHttpUrl().queryParameter("state")
+            auth.handleRedirect("com.searchapk.app:/oauth2redirect?code=code-1&state=$state")
+            signIn.await()
+            assertEquals(Credential.Bearer(Provider.EXA, "new"), auth.credential())
+            // A request with B's token is refused while A's refresh is still out.
+            async(start = CoroutineStart.UNDISPATCHED) { runCatching { auth.credential(Credential.Bearer(Provider.EXA, "new")) } }
+        } finally {
+            release.countDown()
+        }
+
+        assertEquals("the new account's 401 must refresh the new account", Credential.Bearer(Provider.EXA, "renewed"), retry.await().getOrNull())
+        // A's late answer is dropped.
+        assertEquals(SearchException.Kind.UNAUTHORIZED, old.await().kind())
+        assertEquals("renewed", store.record.sessions.getValue(Provider.EXA).tokens?.accessToken)
     }
 }

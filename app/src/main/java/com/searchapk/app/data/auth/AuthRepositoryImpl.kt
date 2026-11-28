@@ -10,6 +10,7 @@ import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.Session
 import java.net.URI
 import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicIntegerArray
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -103,10 +104,12 @@ class AuthRepositoryImpl internal constructor(
     @Volatile private var record = AuthRecord()
 
     /**
-     * Each provider's refresh in flight, guarded by [refreshLock]: one at a time per provider, any
-     * number of providers at once. Runs in [scope] so a cancelled caller cannot lose a rotated refresh token.
+     * The refreshes in flight, each under the tokens it renews; started and joined under
+     * [refreshLock], and a finished one removes only its own entry. One at a time per session, any
+     * number of providers at once, and a session that replaced another one of its provider never
+     * joins the replaced one's. Runs in [scope] so a cancelled caller cannot lose a rotated refresh token.
      */
-    private val refreshes = mutableMapOf<Provider, Deferred<Credential>>()
+    private val refreshes = ConcurrentHashMap<StoredTokens, Deferred<Credential>>()
 
     private val attempt = AtomicReference<Attempt?>(null)
 
@@ -574,7 +577,10 @@ class AuthRepositoryImpl internal constructor(
             if (latest.accessToken != tokens.accessToken && latest.isFresh()) return latest.bearer()
             // Only the token that was refused needs replacing; a 401 for an older one is already handled.
             if (!forceRefresh && rejected != latest.bearer() && latest.isFresh()) return latest.bearer()
-            refreshes[provider]?.takeIf { it.isActive } ?: scope.async(io) { refresh(latest) }.also { refreshes[provider] = it }
+            refreshes[latest]?.takeIf { it.isActive } ?: scope.async(io) { refresh(latest) }.also { flight ->
+                refreshes[latest] = flight
+                flight.invokeOnCompletion { refreshes.remove(latest, flight) }
+            }
         }
         return job.await()
     }
