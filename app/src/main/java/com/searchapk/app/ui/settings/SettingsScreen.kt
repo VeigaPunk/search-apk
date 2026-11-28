@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -51,6 +52,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -72,6 +74,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -82,8 +85,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.searchapk.app.AppContainer
@@ -97,6 +102,7 @@ import com.searchapk.app.core.Session
 import com.searchapk.app.core.SettingsRepository
 import com.searchapk.app.core.ThemeMode
 import com.searchapk.app.core.ThreadRepository
+import com.searchapk.app.core.savesHistory
 import com.searchapk.app.BuildConfig
 import com.searchapk.app.ui.components.ProviderMark
 import com.searchapk.app.ui.components.ProviderStatus
@@ -120,11 +126,14 @@ import kotlinx.coroutines.withContext
 private const val FONT_LICENSE_ASSET = "licenses/JetBrainsMono-OFL.txt"
 private const val APACHE_LICENSE_ASSET = "licenses/Apache-2.0.txt"
 private const val PROTOBUF_LICENSE_ASSET = "licenses/protobuf-BSD-3-Clause.txt"
+private const val STOP_SAVING_KEY = "stop_saving"
 
 internal class SettingsViewModel(
     private val auth: AuthRepository,
     private val settingsRepo: SettingsRepository,
     private val threads: ThreadRepository,
+    /** Keeps an open "Stop saving" question across process death. */
+    private val savedState: SavedStateHandle,
 ) : ViewModel() {
     val authState: StateFlow<AuthState> = auth.state
     val settings: StateFlow<AppSettings> = settingsRepo.settings
@@ -146,6 +155,39 @@ internal class SettingsViewModel(
 
     fun setTheme(theme: ThemeMode) {
         viewModelScope.launch { settingsRepo.update { it.copy(theme = theme) } }
+    }
+
+    /**
+     * The provider whose "Save history" switch was turned off and waits for the user to confirm.
+     * State, not a one-off event: a rotation or a recreated process asks the same question again
+     * until it is answered, and once answered it is never asked again by itself.
+     */
+    var stopSavingAsked by mutableStateOf(
+        savedState.get<String>(STOP_SAVING_KEY)?.let { name -> Provider.entries.firstOrNull { it.name == name } },
+    )
+        private set
+
+    /** Turning saving on keeps [provider]'s answers from now on, at once; turning it off asks first. */
+    fun setSavesHistory(provider: Provider, save: Boolean) {
+        if (save) {
+            viewModelScope.launch { settingsRepo.update { it.copy(unsavedProviders = it.unsavedProviders - provider) } }
+        } else {
+            askStopSaving(provider)
+        }
+    }
+
+    /** Stops keeping the asked provider's answers; those already stored leave the Library. */
+    fun confirmStopSaving() {
+        val provider = stopSavingAsked ?: return
+        askStopSaving(null)
+        viewModelScope.launch { settingsRepo.update { it.copy(unsavedProviders = it.unsavedProviders + provider) } }
+    }
+
+    fun cancelStopSaving() = askStopSaving(null)
+
+    private fun askStopSaving(provider: Provider?) {
+        stopSavingAsked = provider
+        savedState[STOP_SAVING_KEY] = provider?.name
     }
 
     fun setDefaultMode(mode: SearchMode) {
@@ -217,7 +259,7 @@ internal class SettingsViewModel(
  */
 @Composable
 fun SettingsScreen(container: AppContainer, onBack: () -> Unit, onAddProvider: (Provider) -> Unit) {
-    val vm = viewModel { SettingsViewModel(container.auth, container.settings, container.threads) }
+    val vm = viewModel { SettingsViewModel(container.auth, container.settings, container.threads, createSavedStateHandle()) }
     val auth by vm.authState.collectAsStateWithLifecycle()
     val providers by vm.providers.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -235,6 +277,7 @@ fun SettingsScreen(container: AppContainer, onBack: () -> Unit, onAddProvider: (
         threadCount = threadCount,
         version = version,
         signingOut = vm.signingOut,
+        stopSavingAsked = vm.stopSavingAsked,
         snackbar = snackbar,
         onBack = onBack,
         onTheme = vm::setTheme,
@@ -243,6 +286,9 @@ fun SettingsScreen(container: AppContainer, onBack: () -> Unit, onAddProvider: (
         onSwitch = vm::switchTo,
         onSignOut = vm::signOut,
         onAddProvider = onAddProvider,
+        onSaveHistory = vm::setSavesHistory,
+        onConfirmStopSaving = vm::confirmStopSaving,
+        onCancelStopSaving = vm::cancelStopSaving,
     )
 }
 
@@ -258,6 +304,8 @@ internal fun SettingsContent(
     version: String,
     /** The provider being signed out of, if any. */
     signingOut: Provider?,
+    /** The provider whose "Save history" switch was turned off and waits for confirmation, if any. */
+    stopSavingAsked: Provider?,
     snackbar: SnackbarHostState,
     onBack: () -> Unit,
     onTheme: (ThemeMode) -> Unit,
@@ -266,6 +314,9 @@ internal fun SettingsContent(
     onSwitch: (Provider) -> Unit,
     onSignOut: (Provider) -> Unit,
     onAddProvider: (Provider) -> Unit,
+    onSaveHistory: (Provider, save: Boolean) -> Unit,
+    onConfirmStopSaving: () -> Unit,
+    onCancelStopSaving: () -> Unit,
 ) {
     val colors = AppTheme.colors
     var confirmClear by rememberSaveable { mutableStateOf(false) }
@@ -313,6 +364,11 @@ internal fun SettingsContent(
                         onSelect = { onSwitch(status.provider) },
                         onSignOut = { confirmSignOut = status.provider.name },
                         onSignIn = { onAddProvider(status.provider) },
+                    )
+                    SaveHistoryRow(
+                        provider = status.provider,
+                        saved = settings.savesHistory(status.provider),
+                        onChange = { save -> onSaveHistory(status.provider, save) },
                     )
                 }
             }
@@ -415,6 +471,16 @@ internal fun SettingsContent(
             onDismiss = { confirmSignOut = null },
         )
     }
+    if (stopSavingAsked != null) {
+        ConfirmDialog(
+            title = "Stop saving ${stopSavingAsked.label} answers?",
+            text = "Answers from ${stopSavingAsked.label} already saved on this device will be removed from the Library. " +
+                "They stay on screen until you close the app.",
+            confirmLabel = "Stop saving",
+            onConfirm = onConfirmStopSaving,
+            onDismiss = onCancelStopSaving,
+        )
+    }
     if (showLicenses) LicensesSheet(onDismiss = { showLicenses = false })
 }
 
@@ -507,6 +573,59 @@ private fun ProviderRow(
             if (!stacked) {
                 Spacer(Modifier.width(8.dp))
                 action()
+            }
+        }
+    }
+}
+
+/**
+ * A provider's "Save history" switch, indented under its name. The whole row toggles; like the
+ * provider row, when it is narrow for the font scale the switch goes under the text.
+ */
+@Composable
+private fun SaveHistoryRow(provider: Provider, saved: Boolean, onChange: (save: Boolean) -> Unit) {
+    val colors = AppTheme.colors
+    BoxWithConstraints {
+        val stacked = maxWidth < 300.dp * LocalDensity.current.fontScale
+        // The row carries the role and the state; the switch only draws them.
+        val switch: @Composable () -> Unit = { Switch(checked = saved, onCheckedChange = null) }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .toggleable(value = saved, role = Role.Switch, onValueChange = onChange)
+                .semantics { stateDescription = if (saved) "On" else "Off" }
+                .padding(start = 62.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Save history",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textPrimary,
+                    modifier = Modifier.semantics { contentDescription = "Save ${provider.label} history" },
+                )
+                Text(
+                    if (saved) "Answers are kept in the Library" else "Answers are shown but not kept",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                )
+                if (provider == Provider.BRAVE) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "Brave's API terms allow keeping results only on a plan with storage rights.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSubtle,
+                    )
+                }
+                if (stacked) {
+                    Spacer(Modifier.height(8.dp))
+                    switch()
+                }
+            }
+            if (!stacked) {
+                Spacer(Modifier.width(12.dp))
+                switch()
             }
         }
     }
@@ -784,6 +903,7 @@ private fun SettingsPreview(theme: ThemeMode, auth: AuthState.SignedIn, threadCo
                 threadCount = threadCount,
                 version = "0.1.0 (1)",
                 signingOut = signingOut,
+                stopSavingAsked = null,
                 snackbar = remember { SnackbarHostState() },
                 onBack = {},
                 onTheme = {},
@@ -792,6 +912,9 @@ private fun SettingsPreview(theme: ThemeMode, auth: AuthState.SignedIn, threadCo
                 onSwitch = {},
                 onSignOut = {},
                 onAddProvider = {},
+                onSaveHistory = { _, _ -> },
+                onConfirmStopSaving = {},
+                onCancelStopSaving = {},
             )
         }
     }

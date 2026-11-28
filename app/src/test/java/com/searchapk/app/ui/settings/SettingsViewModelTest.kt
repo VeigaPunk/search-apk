@@ -1,6 +1,8 @@
 package com.searchapk.app.ui.settings
 
+import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
+import com.searchapk.app.core.AppSettings
 import com.searchapk.app.core.AuthState
 import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchException
@@ -28,7 +30,8 @@ class SettingsViewModelTest {
     private val parallel = Session.Account(Provider.PARALLEL, null, null, null)
     private val brave = Session.ApiKey(Provider.BRAVE, "••••3b2a")
 
-    private fun viewModel(auth: FakeAuth) = SettingsViewModel(auth, FakeSettings(), FakeThreads())
+    private fun viewModel(auth: FakeAuth, settings: FakeSettings = FakeSettings(), saved: SavedStateHandle = SavedStateHandle()) =
+        SettingsViewModel(auth, settings, FakeThreads(), saved)
 
     @Test
     fun `a notice is delivered once, not again to a new collector`() = runTest {
@@ -146,12 +149,83 @@ class SettingsViewModelTest {
         val threads = object : ThreadRepository by FakeThreads(stored) {
             override val loaded: StateFlow<Boolean> = storeRead
         }
-        val vm = SettingsViewModel(FakeAuth(), FakeSettings(), threads)
+        val vm = SettingsViewModel(FakeAuth(), FakeSettings(), threads, SavedStateHandle())
 
         vm.threadCount.test {
             assertNull(awaitItem())
             storeRead.value = true
             assertEquals(2, awaitItem())
         }
+    }
+
+    @Test
+    fun `turning saving off asks first and changes nothing until confirmed`() {
+        val settings = FakeSettings(AppSettings(unsavedProviders = emptySet()))
+        val vm = viewModel(FakeAuth(), settings)
+
+        vm.setSavesHistory(Provider.EXA, save = false)
+        assertEquals(Provider.EXA, vm.stopSavingAsked)
+        assertEquals(emptySet<Provider>(), settings.settings.value.unsavedProviders)
+
+        vm.confirmStopSaving()
+        assertNull(vm.stopSavingAsked)
+        assertEquals(setOf(Provider.EXA), settings.settings.value.unsavedProviders)
+    }
+
+    @Test
+    fun `stopping saving one provider leaves the others as they were`() {
+        val settings = FakeSettings()
+        val vm = viewModel(FakeAuth(), settings)
+
+        vm.setSavesHistory(Provider.PARALLEL, save = false)
+        vm.confirmStopSaving()
+        assertEquals(setOf(Provider.PARALLEL, Provider.BRAVE), settings.settings.value.unsavedProviders)
+    }
+
+    @Test
+    fun `cancelling keeps saving`() {
+        val settings = FakeSettings()
+        val vm = viewModel(FakeAuth(), settings)
+
+        vm.setSavesHistory(Provider.EXA, save = false)
+        vm.cancelStopSaving()
+        assertNull(vm.stopSavingAsked)
+        assertEquals(AppSettings(), settings.settings.value)
+        // A later confirm has nothing to confirm.
+        vm.confirmStopSaving()
+        assertEquals(AppSettings(), settings.settings.value)
+    }
+
+    @Test
+    fun `turning saving on is immediate`() {
+        val settings = FakeSettings(AppSettings(unsavedProviders = setOf(Provider.EXA, Provider.BRAVE)))
+        val vm = viewModel(FakeAuth(), settings)
+
+        vm.setSavesHistory(Provider.BRAVE, save = true)
+        assertNull(vm.stopSavingAsked)
+        assertEquals(setOf(Provider.EXA), settings.settings.value.unsavedProviders)
+    }
+
+    @Test
+    fun `the stop-saving question stays asked until answered and is not asked again after`() {
+        val saved = SavedStateHandle()
+        val vm = viewModel(FakeAuth(), saved = saved)
+
+        vm.setSavesHistory(Provider.EXA, save = false)
+        // Reading it (a recomposition after a rotation) does not consume it.
+        assertEquals(Provider.EXA, vm.stopSavingAsked)
+        assertEquals(Provider.EXA, vm.stopSavingAsked)
+        // A view model recreated after process death asks the same question.
+        assertEquals(Provider.EXA, viewModel(FakeAuth(), saved = saved).stopSavingAsked)
+
+        vm.confirmStopSaving()
+        assertNull(vm.stopSavingAsked)
+        assertNull(viewModel(FakeAuth(), saved = saved).stopSavingAsked)
+    }
+
+    @Test
+    fun `an unknown provider name in the saved state asks nothing`() {
+        val vm = viewModel(FakeAuth(), saved = SavedStateHandle(mapOf("stop_saving" to "RETIRED_PROVIDER")))
+        assertNull(vm.stopSavingAsked)
     }
 }
