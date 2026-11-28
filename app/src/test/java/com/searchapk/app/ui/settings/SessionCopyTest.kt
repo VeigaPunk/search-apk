@@ -43,4 +43,24 @@ class SessionCopyTest {
         assertEquals("platform.parallel.ai", Provider.PARALLEL.apiKeysHost)
         assertEquals("api-dashboard.search.brave.com", Provider.BRAVE.apiKeysHost)
     }
+
+    @Test
+    fun `every licence entry has a bundled non-empty asset`() {
+        // Gradle runs unit tests from the module directory; fall back to the repository root.
+        val assets = listOf(java.io.File("src/main/assets"), java.io.File("app/src/main/assets")).first { it.isDirectory }
+        assertEquals(8, LicenseEntries.size)
+        LicenseEntries.forEach { entry ->
+            val file = java.io.File(assets, entry.asset)
+            assertTrue("${entry.asset} is missing", file.isFile)
+            assertTrue("${entry.asset} is empty", file.readText().isNotBlank())
+        }
+    }
+
+    @Test
+    fun `reflow drops dashed and double-ruled lines`() {
+        assertEquals(
+            "MOZILLA PUBLIC LICENSE\nVersion 2.0\n\nOne paragraph joined.",
+            reflowLicenseText("MOZILLA PUBLIC LICENSE\nVersion 2.0\n======================\n\nOne paragraph\njoined.\n---"),
+        )
+    }
 }

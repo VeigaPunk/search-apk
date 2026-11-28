@@ -33,26 +33,43 @@ internal fun signOutText(session: Session?): String = when {
     else -> "Your history stays on this device."
 }
 
-/** Bundled runtime libraries under the Apache License 2.0; DataStore's Protocol Buffers runtime is BSD 3-Clause and listed separately. */
+/** Bundled runtime libraries under the Apache License 2.0; other bundled licences have their own entries. */
 internal val ApacheLibraries = listOf(
     "Kotlin standard library",
     "kotlinx.coroutines",
     "kotlinx.serialization",
+    "kotlinx-collections-immutable",
     "AndroidX and Jetpack Compose",
     "OkHttp and Okio",
     "Coil",
+    "Accompanist Drawable Painter",
     "multiplatform-markdown-renderer and JetBrains Markdown",
+)
+
+/** One licence in the sheet: its heading, what it covers and its bundled text under `assets/`. */
+internal data class LicenseEntry(val title: String, val summary: String, val asset: String)
+
+/** Every licence text the APK bundles, in the order the sheet lists them. */
+internal val LicenseEntries = listOf(
+    LicenseEntry("Search", "This app · MIT License", "licenses/search-apk-MIT.txt"),
+    LicenseEntry("JetBrains Mono", "Patched by Nerd Fonts · SIL Open Font License 1.1", "licenses/JetBrainsMono-OFL.txt"),
+    LicenseEntry("Libraries", ApacheLibraries.joinToString(" · ") + " · Apache License 2.0", "licenses/Apache-2.0.txt"),
+    LicenseEntry("Apache NOTICE files", "Kotlin · kotlinx.coroutines · kotlinx.serialization", "licenses/Apache-2.0-NOTICE.txt"),
+    LicenseEntry("Protocol Buffers", "Bundled in AndroidX DataStore · BSD 3-Clause License", "licenses/protobuf-BSD-3-Clause.txt"),
+    LicenseEntry("ThreeTen", "kotlin.time in the Kotlin standard library · BSD 3-Clause License", "licenses/ThreeTen-BSD-3-Clause.txt"),
+    LicenseEntry("Public Suffix List", "Bundled in OkHttp · Mozilla Public License 2.0", "licenses/PublicSuffixList-MPL-2.0.txt"),
+    LicenseEntry("Unicode IDNA Mapping Table", "Compiled into OkHttp · Unicode License v3", "licenses/IDNA-Unicode-3.0.txt"),
 )
 
 /**
  * Licence files are hard-wrapped at about 72 columns. Joins each paragraph into one line so the
- * sheet can wrap it to the screen; drops dashed rules and keeps an all-caps heading on its own line.
+ * sheet can wrap it to the screen; drops `-` and `=` rules and keeps an all-caps heading on its own line.
  */
 internal fun reflowLicenseText(text: String): String =
     text.replace("\r\n", "\n").replace('\r', '\n')
         .split(Regex("\\n[ \\t]*\\n"))
         .mapNotNull { paragraph ->
-            val lines = paragraph.lines().map { it.trim() }.filter { line -> line.isNotEmpty() && !line.all { it == '-' } }
+            val lines = paragraph.lines().map { it.trim() }.filter { line -> line.isNotEmpty() && !line.isRule() }
             if (lines.isEmpty()) return@mapNotNull null
             buildString {
                 lines.forEachIndexed { index, line ->
@@ -62,3 +79,5 @@ internal fun reflowLicenseText(text: String): String =
             }
         }
         .joinToString("\n\n")
+
+private fun String.isRule(): Boolean = all { it == '-' } || all { it == '=' }

@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -69,6 +72,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -123,9 +127,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private const val FONT_LICENSE_ASSET = "licenses/JetBrainsMono-OFL.txt"
-private const val APACHE_LICENSE_ASSET = "licenses/Apache-2.0.txt"
-private const val PROTOBUF_LICENSE_ASSET = "licenses/protobuf-BSD-3-Clause.txt"
 private const val STOP_SAVING_KEY = "stop_saving"
 
 internal class SettingsViewModel(
@@ -824,66 +825,89 @@ private fun ConfirmDialog(title: String, text: String, confirmLabel: String, onC
 }
 
 /**
- * Licence texts of what the APK bundles: the font (OFL 1.1), the Apache-2.0 libraries and the
- * Protocol Buffers runtime that AndroidX DataStore carries (BSD 3-Clause).
+ * Every licence text the APK bundles, as one scrolling list. Each entry opens its text in place,
+ * so later entries stay reachable without scrolling through an earlier licence first.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LicensesSheet(onDismiss: () -> Unit) {
     val colors = AppTheme.colors
-    val context = LocalContext.current
-    val texts by produceState<List<String>?>(null, context) {
-        value = withContext(Dispatchers.IO) {
-            listOf(FONT_LICENSE_ASSET, APACHE_LICENSE_ASSET, PROTOBUF_LICENSE_ASSET).map { path ->
-                context.assets.open(path).bufferedReader().use { reflowLicenseText(it.readText()) }
-            }
-        }
-    }
+    var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.surfaceRaised,
     ) {
-        Column(Modifier.fillMaxWidth().statusBarsPadding()) {
-            Text(
-                "Open-source licences",
-                style = MaterialTheme.typography.titleLarge,
-                color = colors.textPrimary,
-                modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 16.dp).semantics { heading() },
-            )
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp)
-                    .padding(bottom = 24.dp),
-            ) {
-                LicenseEntry("JetBrains Mono", "Patched by Nerd Fonts · SIL Open Font License 1.1", texts?.get(0))
-                Spacer(Modifier.height(24.dp))
-                LicenseEntry("Libraries", ApacheLibraries.joinToString(" · ") + " · Apache License 2.0", texts?.get(1))
-                Spacer(Modifier.height(24.dp))
-                LicenseEntry("Protocol Buffers", "Bundled in AndroidX DataStore · BSD 3-Clause License", texts?.get(2))
+        LazyColumn(
+            Modifier.fillMaxWidth().statusBarsPadding(),
+            contentPadding = PaddingValues(bottom = 24.dp),
+        ) {
+            item(key = "title") {
+                Text(
+                    "Open-source licences",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.textPrimary,
+                    modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp).semantics { heading() },
+                )
+            }
+            items(LicenseEntries, key = { it.asset }) { entry ->
+                val open = entry.asset in expanded
+                LicenseRow(
+                    entry = entry,
+                    open = open,
+                    onToggle = { expanded = if (open) expanded - entry.asset else expanded + entry.asset },
+                )
             }
         }
     }
 }
 
 @Composable
-private fun LicenseEntry(title: String, summary: String, text: String?) {
+private fun LicenseRow(entry: LicenseEntry, open: Boolean, onToggle: () -> Unit) {
     val colors = AppTheme.colors
-    Text(title, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, modifier = Modifier.semantics { heading() })
-    Text(summary, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
-    Spacer(Modifier.height(12.dp))
-    Text(
-        text.orEmpty(),
-        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
-        color = colors.textMuted,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.small)
-            .background(colors.surfaceSunken)
-            .padding(14.dp),
-    )
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .clickable(role = Role.Button, onClickLabel = if (open) "Hide licence" else "Show licence", onClick = onToggle)
+                .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
+                .padding(horizontal = 24.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(entry.title, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, modifier = Modifier.semantics { heading() })
+                Text(entry.summary, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+            }
+            Spacer(Modifier.width(12.dp))
+            Icon(
+                Icons.Outlined.KeyboardArrowDown,
+                contentDescription = null,
+                tint = colors.textSubtle,
+                modifier = Modifier.size(20.dp).rotate(if (open) 180f else 0f),
+            )
+        }
+        if (open) {
+            val context = LocalContext.current
+            val text by produceState<String?>(null, entry.asset) {
+                value = withContext(Dispatchers.IO) {
+                    context.assets.open(entry.asset).bufferedReader().use { reflowLicenseText(it.readText()) }
+                }
+            }
+            Text(
+                text.orEmpty(),
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
+                color = colors.textMuted,
+                modifier = Modifier
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 12.dp)
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.small)
+                    .background(colors.surfaceSunken)
+                    .padding(14.dp),
+            )
+        }
+    }
 }
 
 @Composable
