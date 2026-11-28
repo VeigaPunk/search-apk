@@ -7,10 +7,11 @@ or API key, follow up in the same thread, browse Discover, and choose what is ke
 exported. The Android package is `com.searchapk.app`; its launcher label is **Search**.
 
 <p>
-  <img src="docs/screenshots/sign-in-parallel.png" alt="Sign-in screen with the provider picker" width="24%">
-  <img src="docs/screenshots/thread-parallel.png" alt="An answer with numbered citations and sources" width="24%">
-  <img src="docs/screenshots/thread-brave-dark.png" alt="An answer in the dark theme" width="24%">
-  <img src="docs/screenshots/discover-brave.png" alt="The Discover news feed" width="24%">
+  <img src="docs/screenshots/sign-in-parallel.png" alt="Sign-in screen with the provider picker" width="19%">
+  <img src="docs/screenshots/thread-parallel.png" alt="An answer with numbered citations and sources" width="19%">
+  <img src="docs/screenshots/providers-switch.png" alt="Switching between signed-in providers on Home" width="19%">
+  <img src="docs/screenshots/thread-brave-dark.png" alt="An answer in the dark theme, marked not saved" width="19%">
+  <img src="docs/screenshots/settings-providers.png" alt="Settings with a Save history switch for each provider" width="19%">
 </p>
 
 ## Get the app

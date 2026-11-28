@@ -97,9 +97,9 @@ Not checked on a device: TalkBack navigation (the emulator images do not route i
 gestures through it; labels, roles and touch-target sizes were checked in accessibility
 dumps), Android 12+ device-to-device transfer, and a physical phone.
 
-Screenshots in `docs/screenshots/`: the four in the README, both Settings images,
-`brave-search-digest` and `thread-exa-account` were retaken on 0.4.0. The others were
-captured on 0.3.0 and show screens whose layout has not changed since.
+Screenshots in `docs/screenshots/`: the five in the README and `discover-brave` were
+retaken on 0.5.0; `brave-search-digest` and `thread-exa-account` on 0.4.0. The others
+were captured on 0.3.0 or 0.4.0 and predate the provider line under each answer.
 
 Not run against the live services initially, because it needs a real account or key:
 an approved Parallel device sign-in (the token response after approval, and what
