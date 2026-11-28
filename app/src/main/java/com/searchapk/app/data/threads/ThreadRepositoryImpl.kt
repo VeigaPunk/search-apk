@@ -7,6 +7,7 @@ import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchThread
 import com.searchapk.app.core.SettingsRepository
 import com.searchapk.app.core.ThreadRepository
+import com.searchapk.app.core.Turn
 import com.searchapk.app.core.TurnStatus
 import com.searchapk.app.core.savesHistory
 import java.io.File
@@ -36,8 +37,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 
 /**
  * All threads live in memory as a [StateFlow] and are mirrored to one JSON file in app-private
@@ -55,6 +62,10 @@ import kotlinx.serialization.json.Json
  * from storage, and each save keeps what the settings committed at that moment say. A settings
  * change wakes the writer, so once it is idle the file holds memory under the latest committed
  * settings, however quickly a switch went off and back on.
+ *
+ * A damaged store is salvaged: the threads, and in a damaged thread the turns, that still decode
+ * are kept in memory and the next save replaces the store with them, under the settings like any
+ * save. No copy of a damaged store is made, and the copies earlier versions made are deleted.
  */
 class ThreadRepositoryImpl internal constructor(
     private val file: File,
@@ -63,7 +74,7 @@ class ThreadRepositoryImpl internal constructor(
     scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val writeIntervalMs: Long = WRITE_INTERVAL_MS,
-    // Malformed bytes decode to replacement characters and then fail as JSON, so a damaged file is quarantined.
+    // Malformed bytes decode to replacement characters and then fail as JSON, so a damaged file is salvaged.
     private val readStore: (File) -> String = { String(Files.readAllBytes(it.toPath())) },
 ) : ThreadRepository {
 
@@ -83,6 +94,9 @@ class ThreadRepositoryImpl internal constructor(
     private val fileLock = Mutex()
 
     @Volatile private var needsReload = true
+
+    /** Whether recovery copies of a damaged store, made by earlier versions, may still exist. Under [fileLock]. */
+    private var oldCopiesLeft = true
 
     /**
      * Ids deleted in this process. Deletion is final: an upsert racing a delete (a turn finishing
@@ -160,11 +174,11 @@ class ThreadRepositoryImpl internal constructor(
                 needsReload = false
                 read.value = true
                 try {
-                    deleteQuarantines()
+                    deleteOldCopies()
                     writeSnapshot(emptyList())
                     onDisk.value = OnDisk(emptyList(), null, settings.revision.value)
                 } catch (e: IOException) {
-                    // Memory is already empty; the writer retries the empty snapshot.
+                    // Memory is already empty; the writer retries the empty snapshot and the deletion.
                     Log.w(TAG, "Could not clear stored threads", e)
                     dirty.trySend(Unit)
                 }
@@ -205,13 +219,12 @@ class ThreadRepositoryImpl internal constructor(
         } catch (_: NoSuchFileException) {
             null // A new library, not an existing library we failed to read.
         }
-        val stored = if (text == null) emptyList() else try {
+        val intact = if (text == null) emptyList() else try {
             json.decodeFromString(Store.serializer(), text).threads
-        } catch (e: IllegalArgumentException) {
-            // kotlinx.serialization's SerializationException is an IllegalArgumentException.
-            quarantine(e)
-            emptyList()
+        } catch (_: IllegalArgumentException) {
+            null // kotlinx.serialization's SerializationException is an IllegalArgumentException.
         }
+        val stored = intact ?: salvage(checkNotNull(text))
         val repaired = stored.map { it.withoutStreamingTurns() }
         // Threads changed while the store was unreadable are newer than their stored copies.
         val merged = synchronized(mutationLock) {
@@ -221,42 +234,78 @@ class ThreadRepositoryImpl internal constructor(
             next
         }
         needsReload = false
-        // The file holds what was read; it is rewritten when memory or the settings call for it.
-        onDisk.value = if (merged == stored) OnDisk(merged, null, settings.revision.value) else null
+        // The file holds what was read, unless it was damaged; it is rewritten when memory or the settings call for it.
+        val inStore = intact != null && merged == intact
+        onDisk.value = if (inStore) OnDisk(merged, null, settings.revision.value) else null
         // After the threads, so no reader sees "loaded" with the list still empty.
         read.value = true
-        if (merged != stored) dirty.trySend(Unit)
+        if (!inStore) dirty.trySend(Unit)
     }
 
-    /** A failed move leaves the active file in place and propagates to the load guard. */
-    private fun quarantine(cause: IllegalArgumentException) {
-        val aside = File(file.parentFile, "${quarantinePrefix()}${System.currentTimeMillis()}.json")
-        Files.move(file.toPath(), aside.toPath())
-        // Only the type: a decoding error's message quotes part of the stored history.
-        Log.w(TAG, "Malformed thread store kept as ${aside.name} (${cause.javaClass.simpleName})")
-    }
-
-    private fun quarantinePrefix() = "${file.nameWithoutExtension}.corrupt-"
-
-    /** Only a full clear discards recovery copies. Called under [fileLock]. */
-    private fun deleteQuarantines() {
-        val directory = file.toPath().resolveSibling(".")
-        if (Files.notExists(directory)) return
-        val name = Regex("${Regex.escape(quarantinePrefix())}-?[0-9]+\\.json")
-        Files.newDirectoryStream(directory).use { entries ->
-            for (entry in entries) {
-                if (name.matches(entry.fileName.toString()) && Files.isRegularFile(entry)) Files.delete(entry)
+    /**
+     * What a damaged store still holds: each thread that decodes and, of a thread that does not, the
+     * turns that do. The rest is dropped. Only counts are logged: the store's text is the user's history.
+     */
+    private fun salvage(text: String): List<SearchThread> {
+        val entries = try {
+            json.parseToJsonElement(text).jsonObject["threads"]?.jsonArray
+        } catch (_: IllegalArgumentException) {
+            null // Not JSON, or not shaped like the store.
+        }
+        if (entries == null) {
+            Log.w(TAG, "Thread store damaged beyond reading; dropped it")
+            return emptyList()
+        }
+        var droppedTurns = 0
+        val threads = entries.mapNotNull { entry ->
+            decoded(SearchThread.serializer(), entry) ?: run {
+                val fields = entry as? JsonObject ?: return@mapNotNull null
+                val turns = fields["turns"] as? JsonArray ?: return@mapNotNull null
+                val kept = turns.mapNotNull { decoded(Turn.serializer(), it) }
+                if (kept.isEmpty()) return@mapNotNull null
+                val thread = decoded(SearchThread.serializer(), JsonObject(fields + ("turns" to JsonArray(emptyList()))))
+                    ?: return@mapNotNull null
+                droppedTurns += turns.size - kept.size
+                thread.copy(turns = kept)
             }
         }
+        Log.w(TAG, "Thread store damaged; kept ${threads.size} of ${entries.size} threads, dropped $droppedTurns turns of kept threads")
+        return threads
+    }
+
+    private fun <T> decoded(strategy: DeserializationStrategy<T>, element: JsonElement): T? = try {
+        json.decodeFromJsonElement(strategy, element)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    /**
+     * Deletes the recovery copies earlier versions made of a damaged store: they were never read back
+     * and can hold answers of a provider whose history is off. A failure leaves [oldCopiesLeft] set, so
+     * the next save tries again. Called under [fileLock].
+     */
+    private fun deleteOldCopies() {
+        oldCopiesLeft = true
+        val directory = file.toPath().resolveSibling(".")
+        if (Files.exists(directory)) {
+            val name = Regex("${Regex.escape("${file.nameWithoutExtension}.corrupt-")}-?[0-9]+\\.json")
+            Files.newDirectoryStream(directory).use { entries ->
+                for (entry in entries) {
+                    if (name.matches(entry.fileName.toString()) && Files.isRegularFile(entry)) Files.delete(entry)
+                }
+            }
+        }
+        oldCopiesLeft = false
     }
 
     /** False when the save failed; the write is then signalled again so it is retried. */
     private suspend fun write(): Boolean = withContext(io) {
         fileLock.withLock {
             // The writer waits for the settings; a direct flush before then leaves the write to it.
-            if (needsReload || !settings.loaded.value) return@withLock true
+            if (!settings.loaded.value) return@withLock true
             try {
-                save()
+                if (!needsReload) save()
+                if (oldCopiesLeft) deleteOldCopies()
                 true
             } catch (e: IOException) {
                 // Memory stays authoritative; without a retry a finished answer could reload as stopped.
@@ -281,6 +330,8 @@ class ThreadRepositoryImpl internal constructor(
             val policy = current.unsavedProviders
             val source = state.value
             val saved = onDisk.value
+            // Recovery copies of earlier versions may hold answers of a provider just turned off.
+            if (saved?.policy?.containsAll(policy) == false) oldCopiesLeft = true
             if (saved != null && saved.source === source && saved.policy == policy && saved.revision == revision) return
             val inStore = saved != null && saved.source === source &&
                 (saved.policy == policy || saved.policy == null && source.all { it.keptBy(current) === it })

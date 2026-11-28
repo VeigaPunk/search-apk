@@ -33,6 +33,10 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -186,16 +190,21 @@ class ThreadRepositoryImplTest {
         assertNull(turns[1].statusMessage)
     }
 
+    /** Rewrites the stored threads through [change]: a store as a damaged file could hold it. */
+    private fun damageStore(change: (List<JsonElement>) -> List<JsonElement>) {
+        val root = json.parseToJsonElement(file.readText()).jsonObject
+        file.writeText(JsonObject(root + ("threads" to JsonArray(change(root.getValue("threads").jsonArray)))).toString())
+    }
+
     @Test
-    fun `a corrupt file is kept aside and the app starts empty`() = runTest {
+    fun `a store that is not JSON is dropped without a copy and the app starts empty`() = runTest {
         file.writeText("""{"version":1,"threads":[{"id":"a","title":""")
         val repo = repository()
         advanceUntilIdle()
 
         assertTrue(repo.threads.value.isEmpty())
-        val aside = folder.root.listFiles()!!.filter { it.name.startsWith("threads.corrupt-") }
-        assertEquals(1, aside.size)
-        assertTrue(aside.single().readText().startsWith("""{"version":1"""))
+        assertEquals("no copy of the damaged store is made", listOf(file), folder.root.listFiles()!!.toList())
+        assertEquals(emptyMap<String, List<String>>(), storedTurnIds())
 
         // The repository keeps working and writes a valid file again.
         repo.upsert(thread("b", 1, turn("b1")))
@@ -206,29 +215,115 @@ class ThreadRepositoryImplTest {
     }
 
     @Test
-    fun `clear after quarantine erases only recovery copies for this store`() = runTest {
-        val damaged = """{"version":1,"threads":[{"id":"private conversation"""
-        file.writeText(damaged)
-        val first = repository()
-        first.upsert(thread("new", 1, turn("n")))
+    fun `a damaged store keeps the threads that still decode`() = runTest {
+        val a = thread("a", 2, turn("a1"))
+        val b = thread("b", 1, turn("b1"))
+        repository().run {
+            upsert(a)
+            upsert(b)
+        }
         advanceUntilIdle()
-        val quarantine = folder.root.listFiles()!!.single { it.name.startsWith("threads.corrupt-") }
-        val older = File(folder.root, "threads.corrupt-1.json").apply { writeText("older conversation") }
+        damageStore { threads -> threads + JsonObject(mapOf("id" to JsonPrimitive("broken"))) }
+
+        val repo = repository()
+        advanceUntilIdle()
+
+        assertEquals(listOf(a, b), repo.threads.value)
+        assertEquals(mapOf("a" to listOf("a1"), "b" to listOf("b1")), storedTurnIds())
+        assertEquals(listOf(file), folder.root.listFiles()!!.toList())
+    }
+
+    @Test
+    fun `a damaged thread keeps the turns that still decode`() = runTest {
+        val m1 = turn("m1")
+        repository().upsert(thread("m", 1, m1, turn("m2")))
+        advanceUntilIdle()
+        damageStore { threads ->
+            threads.map { thread ->
+                val turns = thread.jsonObject.getValue("turns").jsonArray.map { turn ->
+                    if (turn.jsonObject.getValue("id").jsonPrimitive.content != "m2") turn
+                    else JsonObject(turn.jsonObject + ("mode" to JsonPrimitive("WARP")))
+                }
+                JsonObject(thread.jsonObject + ("turns" to JsonArray(turns)))
+            }
+        }
+
+        val repo = repository()
+        advanceUntilIdle()
+
+        assertEquals(listOf(thread("m", 1, m1)), repo.threads.value)
+        assertEquals(mapOf("m" to listOf("m1")), storedTurnIds())
+    }
+
+    @Test
+    fun `a damaged store leaves an answer whose history is off in no file`() = runTest {
+        val brave = storeBraveTurn() // kept while Brave Search answers were kept
+        damageStore { threads -> threads + JsonObject(emptyMap()) }
+
+        val repo = repository() // Brave Search answers are not kept now
+        advanceUntilIdle()
+
+        val holding = folder.root.walk().filter { it.isFile && it.readText().contains("Answer b1") }.toList()
+        assertEquals("files holding the answer whose history is off", emptyList<File>(), holding)
+        assertEquals(mapOf("b" to listOf("l1")), storedTurnIds())
+        assertEquals("the answer is still shown this session", listOf(brave), repo.threads.value)
+    }
+
+    @Test
+    fun `recovery copies of earlier versions are deleted once the settings are read, and by clear`() = runTest {
+        repository().upsert(thread("kept", 1, turn("k")))
+        advanceUntilIdle()
+        val copies = listOf("threads.corrupt-1.json", "threads.corrupt--2.json")
+            .map { File(folder.root, it).apply { writeText("older conversation") } }
         val unrelated = listOf("notes.corrupt-1.json", "threads.corrupt-draft.json", "threads.corrupt-1.json.bak")
             .map { File(folder.root, it).apply { writeText("keep") } }
 
-        val reopened = repository()
+        val reading = StoredSettings(loaded = false)
+        val repo = repository(reading)
         advanceUntilIdle()
-        assertEquals(listOf("new"), reopened.threads.value.map { it.id })
-        assertEquals(damaged, quarantine.readText())
-        assertEquals("older conversation", older.readText())
+        assertTrue("copies were deleted before the settings were read", copies.all { it.exists() })
 
-        reopened.clear()
+        reading.loaded.value = true
+        advanceUntilIdle()
         assertEquals((unrelated + file).toSet(), folder.root.listFiles()!!.toSet())
         unrelated.forEach { assertEquals("keep", it.readText()) }
+        assertEquals(listOf("kept"), repo.threads.value.map { it.id })
+
+        copies[0].writeText("older conversation")
+        repo.clear()
+        assertEquals((unrelated + file).toSet(), folder.root.listFiles()!!.toSet())
         val afterClear = repository()
         advanceUntilIdle()
         assertTrue(afterClear.threads.value.isEmpty())
+    }
+
+    @Test
+    fun `turning a provider's saving off deletes recovery copies of earlier versions again`() = runTest {
+        repository()
+        advanceUntilIdle()
+        val copy = File(folder.root, "threads.corrupt-7.json").apply { writeText("older conversation") }
+
+        settings.settings.value = AppSettings(unsavedProviders = setOf(Provider.BRAVE, Provider.EXA))
+        advanceUntilIdle()
+
+        assertFalse(copy.exists())
+    }
+
+    @Test
+    fun `a recovery copy that clear could not delete goes with the next save`() = runTest {
+        val repo = repository()
+        repo.upsert(thread("a", 1, turn("a1")))
+        advanceUntilIdle()
+        val copy = File(folder.root, "threads.corrupt-1.json").apply { writeText("older conversation") }
+
+        folder.root.setWritable(false) // e.g. storage briefly unavailable
+        repo.clear()
+        folder.root.setWritable(true)
+        assertTrue(copy.exists())
+        testScheduler.advanceTimeBy(60_000)
+        advanceUntilIdle()
+
+        assertFalse("the failed deletion was not retried", copy.exists())
     }
 
     @Test
