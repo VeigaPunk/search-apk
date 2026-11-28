@@ -85,6 +85,14 @@ interface SettingsRepository {
     suspend fun committed(): AppSettings = settings.value
 
     /**
+     * Runs [block] with the [committed] settings while no [update] can commit: an update called
+     * meanwhile returns only after [block] has, and one that has returned is in the settings [block]
+     * gets. Throws IOException when storage cannot be read. [block] must be short (no network or UI
+     * work) and must not call [update]. A test double without updates of its own may skip the wait.
+     */
+    suspend fun <T> withStableSettings(block: suspend (AppSettings) -> T): T = block(committed())
+
+    /**
      * Grows after each [update] has been committed, even one that leaves the settings as they were,
      * so a change and its undo are two changes here while [settings] may show neither. A repository
      * whose [settings] is its store (a test double) may keep it at 0.

@@ -4,6 +4,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.preferencesOf
 import com.searchapk.app.core.AppSettings
 import com.searchapk.app.core.Provider
@@ -15,6 +16,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Runnable
@@ -23,9 +25,11 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -211,5 +215,35 @@ class SettingsRepositoryImplTest {
         repository.update { it.copy(unsavedProviders = setOf(Provider.BRAVE)) } // undone: equal to the start
         repository.update { it } // nothing changed, still committed
         assertEquals("a change, its undo and a no-op are three commits", 3L, repository.revision.value)
+    }
+
+    @Test
+    fun anUpdateCommitsOnlyOnceAStableReadHasFinished() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scopes += it }
+        val stored = MutableStateFlow(emptyPreferences())
+        var commits = 0
+        val memory = object : DataStore<Preferences> {
+            override val data: Flow<Preferences> = stored
+            override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+                val next = transform(stored.value)
+                commits++
+                stored.value = next
+                return next
+            }
+        }
+        val repository = SettingsRepositoryImpl(memory, scope)
+        val test = this
+
+        lateinit var update: Job
+        val seen = repository.withStableSettings { settings ->
+            // Runs until it has to wait.
+            update = test.launch(start = CoroutineStart.UNDISPATCHED) { repository.update { it.copy(unsavedProviders = emptySet()) } }
+            assertEquals("an update committed during a stable read", 0, commits)
+            settings
+        }
+        update.join()
+
+        assertEquals(setOf(Provider.BRAVE), seen.unsavedProviders)
+        assertEquals(emptySet<Provider>(), repository.committed().unsavedProviders)
     }
 }

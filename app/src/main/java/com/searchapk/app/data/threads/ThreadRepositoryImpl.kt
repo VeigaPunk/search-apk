@@ -60,9 +60,11 @@ import kotlinx.serialization.json.jsonObject
  * Only kept turns ([AppSettings.savesHistory]) are written: a thread is stored with its kept turns
  * and left out when it has none, while memory keeps every turn for the session, including stored
  * turns of a provider that is no longer kept. Nothing is written until the settings have been read
- * from storage, and each save keeps what the settings committed at that moment say. A settings
- * change wakes the writer, so once it is idle the file holds memory under the latest committed
- * settings, however quickly a switch went off and back on.
+ * from storage. A save reads the committed settings, takes memory, writes and renames the snapshot
+ * while no settings change can commit ([SettingsRepository.withStableSettings]), so once a change has
+ * returned no save under the earlier settings is still under way. A settings change wakes the writer,
+ * so once it is idle the file holds memory under the latest committed settings, however quickly a
+ * switch went off and back on.
  *
  * A damaged store is salvaged: the threads, and in a damaged thread the turns, that still decode
  * are kept in memory and the next save replaces the store with them, under the settings like any
@@ -330,36 +332,33 @@ class ThreadRepositoryImpl internal constructor(
      * it already is. The caller holds [fileLock].
      */
     private suspend fun save() {
-        while (true) {
-            // Before the settings: a change committed after this read raises the revision again and wakes the writer.
-            val revision = settings.revision.value
-            // What is committed now, not the published copy that can lag an edit that has returned.
-            // A failed read fails the save, which is retried: no fallback policy ever decides a write.
-            val current = settings.committed()
+        // Before the settings: a change committed after this read raises the revision again and wakes the writer.
+        val revision = settings.revision.value
+        // From reading the committed settings to replacing the file, no settings change can commit: memory is
+        // taken after the settings it is filtered by, so it holds nothing newer than them, and the file is
+        // replaced before a change of them returns. A failed read fails the save, which is retried: no fallback
+        // policy ever decides a write.
+        settings.withStableSettings { current ->
             val policy = current.unsavedProviders
             val source = state.value
             val saved = onDisk.value
             // Recovery copies of earlier versions may hold answers of a provider just turned off.
             if (saved?.policy?.containsAll(policy) == false) oldCopiesLeft = true
-            if (saved != null && saved.source === source && saved.policy == policy && saved.revision == revision) return
+            if (saved != null && saved.source === source && saved.policy == policy && saved.revision == revision) {
+                return@withStableSettings
+            }
             val inStore = saved != null && saved.source === source &&
                 (saved.policy == policy || saved.policy == null && source.all { it.keptBy(current) === it })
-            if (!inStore) {
-                val snapshot = source.mapNotNull { it.keptBy(current) }
-                // The setting may change while the snapshot is written: then it is not published but built again.
-                if (!writeSnapshot(snapshot) { settings.committed().unsavedProviders == policy }) continue
-            }
+            if (!inStore) writeSnapshot(source.mapNotNull { it.keptBy(current) })
             onDisk.value = OnDisk(source, policy, revision)
-            return
         }
     }
 
     /**
-     * Writes [threads] to a temp file and renames it over the store if [publish] still agrees once
-     * it is written; false when it did not. No temp file outlives the call: one that failed or was
-     * abandoned may hold answers that are no longer kept. The caller holds [fileLock].
+     * Writes [threads] to a temp file and renames it over the store. No temp file outlives the call:
+     * one that failed may hold answers that are no longer kept. The caller holds [fileLock].
      */
-    private suspend fun writeSnapshot(threads: List<SearchThread>, publish: suspend () -> Boolean = { true }): Boolean {
+    private fun writeSnapshot(threads: List<SearchThread>) {
         file.parentFile?.mkdirs()
         val tmp = tempFile()
         try {
@@ -367,9 +366,7 @@ class ThreadRepositoryImpl internal constructor(
                 out.write(json.encodeToString(Store.serializer(), Store(threads = threads)).toByteArray())
                 out.fd.sync()
             }
-            if (!publish()) return false
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-            return true
         } finally {
             tmp.delete() // Already gone after the rename.
         }

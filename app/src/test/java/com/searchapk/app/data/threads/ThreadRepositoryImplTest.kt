@@ -9,15 +9,21 @@ import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.SearchThread
 import com.searchapk.app.core.SettingsRepository
 import com.searchapk.app.core.Source
+import com.searchapk.app.core.ThemeMode
 import com.searchapk.app.core.Turn
 import com.searchapk.app.core.TurnStatus
 import com.searchapk.app.core.savesHistory
 import com.searchapk.app.data.settings.SettingsRepositoryImpl
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
@@ -26,12 +32,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -43,6 +55,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -111,6 +124,27 @@ class ThreadRepositoryImplTest {
         override suspend fun committed() = stored
         override suspend fun update(transform: (AppSettings) -> AppSettings) {
             stored = transform(stored)
+            revision.update { it + 1 }
+        }
+    }
+
+    /**
+     * Settings that, like the real repository, hold off an [update] while a stable read runs.
+     * [afterRead] runs inside each read of the committed settings, after their value is taken.
+     */
+    private class GatedSettings(initial: AppSettings) : SettingsRepository {
+        private val gate = Mutex()
+        override val settings = MutableStateFlow(initial)
+        override val revision = MutableStateFlow(0L)
+        var afterRead: suspend () -> Unit = {}
+        override suspend fun committed(): AppSettings {
+            val value = settings.value
+            afterRead()
+            return value
+        }
+        override suspend fun <T> withStableSettings(block: suspend (AppSettings) -> T): T = gate.withLock { block(committed()) }
+        override suspend fun update(transform: (AppSettings) -> AppSettings) = gate.withLock {
+            settings.update(transform)
             revision.update { it + 1 }
         }
     }
@@ -754,51 +788,132 @@ class ThreadRepositoryImplTest {
         assertFalse("a committed change back to off was not saved", file.readText().contains("Brave answer"))
     }
 
-    /**
-     * A kept Brave turn whose sources, as a save encodes them, turn Brave saving off and then run
-     * [whileEncoding]: a fixed point inside one save.
-     */
-    private fun braveTurnSwitchingOff(switch: StoredSettings, whileEncoding: () -> Unit = {}): Turn {
-        val sources = object : AbstractList<Source>() {
-            override val size = 1
-            override fun get(index: Int): Source {
-                switch.settings.value = AppSettings()
-                whileEncoding()
-                return Source(url = "https://example.com/b1", title = "Source b1")
+    private val tmp: File get() = File(folder.root, "${file.name}.tmp")
+
+    @Test
+    fun `an answer that arrives after saving was turned off is never written under the earlier setting`() = runTest {
+        val policy = GatedSettings(AppSettings(unsavedProviders = emptySet()))
+        val repo = repository(policy)
+        advanceUntilIdle()
+        var reads = 0
+        var staged = false
+        policy.afterRead = {
+            when (++reads) {
+                // A save has read "kept"; now saving is turned off and a new Brave answer arrives.
+                1 -> {
+                    launch {
+                        policy.update { AppSettings() }
+                        repo.upsert(braveThread())
+                    }
+                    yield()
+                }
+                2 -> staged = tmp.exists() && tmp.readText().contains("Brave answer")
             }
         }
-        return turn("b1", answer = "Brave answer", provider = Provider.BRAVE).copy(sources = sources)
+
+        repo.upsert(thread("e", 1, turn("e1", provider = Provider.EXA)))
+        advanceUntilIdle()
+
+        assertFalse("an answer that arrived with saving off reached the temp file", staged)
+        assertFalse(tmp.exists())
+        assertFalse(file.readText().contains("Brave answer"))
     }
 
     @Test
-    fun `a snapshot written while Brave saving goes off is not published`() = runTest {
-        val switch = StoredSettings(AppSettings(unsavedProviders = emptySet()))
-        val repo = repository(switch)
+    fun `once saving is turned back on, no snapshot built while it was off is written`() = runTest {
+        val policy = GatedSettings(AppSettings(unsavedProviders = emptySet()))
+        val repo = repository(policy)
+        repo.upsert(braveThread())
+        advanceUntilIdle()
+        assertTrue(file.readText().contains("Brave answer"))
+        var reads = 0
+        var backOn = false
+        var offWrittenAfterOn = false
+        policy.afterRead = {
+            // A snapshot without the answer staged once "on" has returned was built under "off".
+            if (backOn && tmp.exists() && !tmp.readText().contains("Brave answer")) offWrittenAfterOn = true
+            // The save under "off" has read it; saving is turned back on.
+            if (++reads == 1) {
+                launch {
+                    policy.update { AppSettings(unsavedProviders = emptySet()) }
+                    backOn = true
+                }
+                yield()
+            }
+        }
+
+        policy.update { AppSettings() }
         advanceUntilIdle()
 
-        repo.upsert(thread("b", 1, braveTurnSwitchingOff(switch)))
-        runCurrent() // one save, during which the setting changes
+        assertTrue(backOn)
+        assertFalse("a snapshot built while saving was off was written after it was turned back on", offWrittenAfterOn)
+        assertTrue(file.readText().contains("Brave answer"))
+    }
 
-        assertFalse("a snapshot encoded under the old setting became the store", file.readText().contains("Brave answer"))
+    @Test
+    fun `a theme change waits for at most the one save under way, and memory changes never wait`() = runBlocking {
+        val disk = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val encoding = CompletableDeferred<Unit>()
+        val firstSave = CountDownLatch(1)
+        val secondSave = CountDownLatch(1)
+        val encodes = AtomicInteger()
+        // The first and second saves are held while they encode this list.
+        val sources = object : AbstractList<Source>() {
+            override val size = 1
+            override fun get(index: Int): Source {
+                when (encodes.incrementAndGet()) {
+                    1 -> {
+                        encoding.complete(Unit)
+                        firstSave.await(5, TimeUnit.SECONDS)
+                    }
+                    2 -> secondSave.await(5, TimeUnit.SECONDS)
+                }
+                return Source(url = "https://example.com/e1", title = "Source e1")
+            }
+        }
+        try {
+            val store = PreferenceDataStoreFactory.create(scope = disk, produceFile = { File(folder.root, "settings.preferences_pb") })
+            val settings = SettingsRepositoryImpl(store, disk)
+            val repo = ThreadRepositoryImpl(file, json, settings, disk, writeIntervalMs = 0)
+            repo.upsert(thread("e", 1, turn("e1", provider = Provider.EXA).copy(sources = sources)))
+            withTimeout(5_000) { encoding.await() }
+
+            // Waits for the save under way: it is queued for the gate before the next save asks for it.
+            val theme = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { settings.update { it.copy(theme = ThemeMode.DARK) } }
+            assertNotNull("a memory change waited for a save", withTimeoutOrNull(5_000) { repo.upsert(thread("f", 2, turn("f1"))) })
+            firstSave.countDown() // the next save, for the change just made, starts and is held in turn
+
+            assertNotNull("the theme change waited for more than the save under way", withTimeoutOrNull(5_000) { theme.join() })
+            assertEquals(ThemeMode.DARK, settings.committed().theme)
+        } finally {
+            firstSave.countDown()
+            secondSave.countDown()
+            disk.coroutineContext.job.cancelAndJoin()
+        }
     }
 
     @Test
     fun `a failed save leaves no temp file behind`() = runTest {
-        val switch = StoredSettings(AppSettings(unsavedProviders = emptySet()))
-        val repo = repository(switch)
+        val repo = repository()
         advanceUntilIdle()
-
-        repo.upsert(
-            thread("b", 1, braveTurnSwitchingOff(switch) {
-                // A nonempty directory where the store goes makes the rename fail.
-                file.mkdirs()
-                File(file, "obstacle").writeText("x")
-            }),
-        )
+        var first = true
+        val sources = object : AbstractList<Source>() {
+            override val size = 1
+            override fun get(index: Int): Source {
+                // A nonempty directory where the store goes makes the first save's rename fail.
+                if (first) {
+                    first = false
+                    file.mkdirs()
+                    File(file, "obstacle").writeText("x")
+                }
+                return Source(url = "https://example.com/e1", title = "Source e1")
+            }
+        }
+        repo.upsert(thread("e", 1, turn("e1", provider = Provider.EXA).copy(sources = sources)))
         runCurrent() // the save fails
 
         try {
-            assertFalse("a failed save left its temp file behind", File(folder.root, "${file.name}.tmp").exists())
+            assertFalse("a failed save left its temp file behind", tmp.exists())
         } finally {
             file.deleteRecursively() // the retry can succeed, so the writer goes idle
         }

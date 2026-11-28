@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -90,6 +92,9 @@ class SettingsRepositoryImpl internal constructor(
     private val commits = MutableStateFlow(0L)
     override val revision: StateFlow<Long> = commits.asStateFlow()
 
+    /** Held while an update commits and while a [withStableSettings] block runs. */
+    private val gate = Mutex()
+
     init {
         scope.launch {
             values.collect {
@@ -103,7 +108,9 @@ class SettingsRepositoryImpl internal constructor(
     /** DataStore's data reflects every edit that has returned; a failed read throws, with no fallback. */
     override suspend fun committed(): AppSettings = store.data.first().toSettings()
 
-    override suspend fun update(transform: (AppSettings) -> AppSettings) {
+    override suspend fun <T> withStableSettings(block: suspend (AppSettings) -> T): T = gate.withLock { block(committed()) }
+
+    override suspend fun update(transform: (AppSettings) -> AppSettings): Unit = gate.withLock {
         try {
             store.edit { prefs ->
                 val next = transform(prefs.toSettings())
