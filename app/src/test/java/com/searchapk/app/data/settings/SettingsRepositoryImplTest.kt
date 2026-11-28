@@ -27,6 +27,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -59,7 +61,10 @@ class SettingsRepositoryImplTest {
 
     @Test
     fun startsWithDefaults() {
-        assertEquals(AppSettings(), open().settings.value)
+        val repository = open()
+        assertEquals(AppSettings(), repository.settings.value)
+        // Nothing stored is still a successful read.
+        assertTrue(repository.loaded.value)
     }
 
     @Test
@@ -140,10 +145,13 @@ class SettingsRepositoryImplTest {
 
         val repository = SettingsRepositoryImpl(flaky, scope)
         assertEquals(AppSettings(), repository.settings.value)
+        // The defaults are only a fallback until a read succeeds.
+        assertFalse(repository.loaded.value)
 
         repository.update { it.copy(theme = ThemeMode.DARK) }
         val next = withTimeout(5_000) { repository.settings.first { it.theme == ThemeMode.DARK } }
         assertEquals(AppSettings(ThemeMode.DARK, SearchMode.SEARCH), next)
+        assertTrue(withTimeout(5_000) { repository.loaded.first { it } })
     }
 
     @Test
@@ -173,6 +181,7 @@ class SettingsRepositoryImplTest {
 
         val repository = SettingsRepositoryImpl(scripted, scope)
         assertEquals(AppSettings(ThemeMode.DARK, SearchMode.PRO), repository.settings.value)
+        assertTrue(repository.loaded.value)
         withTimeout(5_000) { while (failedReads.get() == 0) delay(10) }
         delay(100)
         assertEquals(AppSettings(ThemeMode.DARK, SearchMode.PRO), repository.settings.value)

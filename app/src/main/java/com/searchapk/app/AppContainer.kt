@@ -59,7 +59,7 @@ class AppContainer(context: Context) {
         parallel = com.searchapk.app.data.parallel.ParallelBackend(providerHttp, json, auth),
         brave = com.searchapk.app.data.brave.BraveBackend(providerHttp, json, auth),
     )
-    val threads: ThreadRepository = com.searchapk.app.data.threads.ThreadRepositoryImpl(context, json, settings.settings, appScope)
+    val threads: ThreadRepository = com.searchapk.app.data.threads.ThreadRepositoryImpl(context, json, settings, appScope)
     val engine: ThreadEngine = com.searchapk.app.data.threads.ThreadEngineImpl(threads, backend, appScope) {
         (auth.state.first { it != AuthState.Loading } as? AuthState.SignedIn)?.session?.provider
     }

@@ -5,6 +5,7 @@ import com.searchapk.app.core.Focus
 import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.SearchThread
+import com.searchapk.app.core.SettingsRepository
 import com.searchapk.app.core.Source
 import com.searchapk.app.core.Turn
 import com.searchapk.app.core.TurnStatus
@@ -13,8 +14,8 @@ import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -47,16 +48,23 @@ class ThreadRepositoryImplTest {
     private val file: File get() = File(folder.root, ThreadRepositoryImpl.FILE_NAME)
 
     /** The default: Brave Search answers are not kept. */
-    private val settings = MutableStateFlow(AppSettings())
+    private val settings = StoredSettings()
+
+    /** Settings as the settings repository reports them; a test sets the value and when it has been read. */
+    private class StoredSettings(value: AppSettings = AppSettings(), loaded: Boolean = true) : SettingsRepository {
+        override val settings = MutableStateFlow(value)
+        override val loaded = MutableStateFlow(loaded)
+        override suspend fun update(transform: (AppSettings) -> AppSettings) = settings.update(transform)
+    }
 
     /** The writer loop runs on the test scheduler as foreground work, so advanceUntilIdle drives it. */
-    private fun TestScope.repository(settings: StateFlow<AppSettings> = this@ThreadRepositoryImplTest.settings): ThreadRepositoryImpl {
+    private fun TestScope.repository(settings: SettingsRepository = this@ThreadRepositoryImplTest.settings): ThreadRepositoryImpl {
         val dispatcher = StandardTestDispatcher(testScheduler)
         return ThreadRepositoryImpl(file, json, settings, CoroutineScope(SupervisorJob() + dispatcher), io = dispatcher)
     }
 
     private fun TestScope.repositoryWithReadFailure(
-        settings: StateFlow<AppSettings> = this@ThreadRepositoryImplTest.settings,
+        settings: SettingsRepository = this@ThreadRepositoryImplTest.settings,
         failing: () -> Boolean,
     ): ThreadRepositoryImpl {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -364,7 +372,7 @@ class ThreadRepositoryImplTest {
         advanceUntilIdle()
         assertEquals(emptyMap<String, List<String>>(), storedTurnIds())
 
-        settings.value = AppSettings(unsavedProviders = emptySet())
+        settings.settings.value = AppSettings(unsavedProviders = emptySet())
         advanceUntilIdle()
 
         assertEquals(mapOf("b" to listOf("b1")), storedTurnIds())
@@ -383,26 +391,60 @@ class ThreadRepositoryImplTest {
         advanceUntilIdle()
         assertEquals(mapOf("e" to listOf("e1"), "m" to listOf("l1", "e2")), storedTurnIds())
 
-        settings.value = AppSettings(unsavedProviders = setOf(Provider.BRAVE, Provider.EXA))
+        settings.settings.value = AppSettings(unsavedProviders = setOf(Provider.BRAVE, Provider.EXA))
         advanceUntilIdle()
 
         assertEquals(mapOf("m" to listOf("l1")), storedTurnIds())
         assertEquals(listOf(exa, mixed), repo.threads.value)
     }
 
+    /** Stores thread b, with a Brave Search turn, as when Brave Search answers were kept. */
+    private suspend fun TestScope.storeBraveTurn(): SearchThread {
+        val brave = thread("b", 1, turn("l1"), turn("b1", provider = Provider.BRAVE))
+        repository(StoredSettings(AppSettings(unsavedProviders = emptySet()))).upsert(brave)
+        advanceUntilIdle()
+        return brave
+    }
+
     @Test
-    fun `stored turns of a provider that is now off are dropped at load`() = runTest {
-        // Exa was turned off and the process died before the next write.
-        val before = repository(MutableStateFlow(AppSettings(unsavedProviders = emptySet())))
-        before.upsert(thread("e", 2, turn("e1", provider = Provider.EXA)))
-        before.upsert(thread("m", 1, turn("l1"), turn("e2", provider = Provider.EXA), turn("b1", provider = Provider.BRAVE)))
+    fun `until the settings are read a stored Brave turn stays in memory and in the file`() = runTest {
+        val brave = storeBraveTurn()
+        val stored = file.readBytes()
+        // Not read yet: the defaults, which leave Brave Search answers out, are only a fallback.
+        val reading = StoredSettings(loaded = false)
+        val repo = repository(reading)
+        advanceUntilIdle()
+        repeat(5) { i ->
+            repo.upsert(thread("e$i", 10L + i, turn("e$i", provider = Provider.EXA)))
+            advanceUntilIdle()
+        }
+        repo.flush()
+
+        assertEquals(brave, repo.threads.value.single { it.id == "b" })
+        assertArrayEquals(stored, file.readBytes())
+
+        // The stored settings keep Brave Search answers.
+        reading.settings.value = AppSettings(unsavedProviders = emptySet())
+        reading.loaded.value = true
+        advanceUntilIdle()
+        assertEquals(listOf("l1", "b1"), storedTurnIds().getValue("b"))
+        assertEquals(6, storedTurnIds().size)
+    }
+
+    @Test
+    fun `a stored Brave turn leaves the file once the settings are read with Brave off and stays in memory`() = runTest {
+        val brave = storeBraveTurn()
+        val reading = StoredSettings(loaded = false)
+        val repo = repository(reading)
+        advanceUntilIdle()
+        assertEquals(mapOf("b" to listOf("l1", "b1")), storedTurnIds())
+
+        // Brave was turned off and the process died before the next write.
+        reading.loaded.value = true
         advanceUntilIdle()
 
-        val reopened = repository(MutableStateFlow(AppSettings(unsavedProviders = setOf(Provider.EXA))))
-        advanceUntilIdle()
-
-        assertEquals(listOf(thread("m", 1, turn("l1"), turn("b1", provider = Provider.BRAVE))), reopened.threads.value)
-        assertEquals(mapOf("m" to listOf("l1", "b1")), storedTurnIds())
+        assertEquals(mapOf("b" to listOf("l1")), storedTurnIds())
+        assertEquals(listOf(brave), repo.threads.value)
     }
 
     @Test
@@ -412,12 +454,12 @@ class ThreadRepositoryImplTest {
         advanceUntilIdle()
         val original = file.readBytes()
         var failing = true
-        val ownSettings = MutableStateFlow(AppSettings())
+        val ownSettings = StoredSettings()
         val repo = repositoryWithReadFailure(ownSettings) { failing }
         val brave = thread("b", 2, turn("b1", provider = Provider.BRAVE))
 
         repo.upsert(brave)
-        ownSettings.value = AppSettings(unsavedProviders = setOf(Provider.BRAVE, Provider.PARALLEL))
+        ownSettings.settings.value = AppSettings(unsavedProviders = setOf(Provider.BRAVE, Provider.PARALLEL))
         repo.flush()
         advanceUntilIdle()
         assertEquals(listOf(brave), repo.threads.value)

@@ -20,20 +20,22 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * [AppSettings] in DataStore Preferences. The first value is read synchronously (bounded by
  * [INITIAL_READ_TIMEOUT_MS]) so the stored theme is in place before the first frame; only that
- * first value falls back to the defaults when the read fails.
+ * first value falls back to the defaults when the read fails, and [loaded] stays false until a
+ * value has been read from the store.
  */
 class SettingsRepositoryImpl internal constructor(
     private val store: DataStore<Preferences>,
@@ -67,19 +69,32 @@ class SettingsRepositoryImpl internal constructor(
             .map { it.toSettings() }
     }
 
-    override val settings: StateFlow<AppSettings> = values.stateIn(
-        scope = scope,
-        started = SharingStarted.Eagerly,
-        initialValue = runBlocking(Dispatchers.IO) {
-            withTimeoutOrNull(INITIAL_READ_TIMEOUT_MS) {
-                try {
-                    store.data.first().toSettings()
-                } catch (_: IOException) {
-                    null
-                }
+    /** The synchronous first read; null when it timed out or failed. */
+    private val initial: AppSettings? = runBlocking(Dispatchers.IO) {
+        withTimeoutOrNull(INITIAL_READ_TIMEOUT_MS) {
+            try {
+                store.data.first().toSettings()
+            } catch (_: IOException) {
+                null
             }
-        } ?: AppSettings(),
-    )
+        }
+    }
+
+    private val state = MutableStateFlow(initial ?: AppSettings())
+    override val settings: StateFlow<AppSettings> = state.asStateFlow()
+
+    private val read = MutableStateFlow(initial != null)
+    override val loaded: StateFlow<Boolean> = read.asStateFlow()
+
+    init {
+        scope.launch {
+            values.collect {
+                state.value = it
+                // After the value, so no reader sees "loaded" with the defaults still in place.
+                read.value = true
+            }
+        }
+    }
 
     override suspend fun update(transform: (AppSettings) -> AppSettings) {
         store.edit { prefs ->

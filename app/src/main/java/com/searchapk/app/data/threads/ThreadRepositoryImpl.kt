@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.searchapk.app.core.AppSettings
 import com.searchapk.app.core.SearchThread
+import com.searchapk.app.core.SettingsRepository
 import com.searchapk.app.core.ThreadRepository
 import com.searchapk.app.core.TurnStatus
 import com.searchapk.app.core.savesHistory
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -47,14 +49,14 @@ import kotlinx.serialization.json.Json
  * and renamed over the real one, so a crash never leaves a half-written file.
  *
  * Only kept turns ([AppSettings.savesHistory]) are written: a thread is stored with its kept turns
- * and left out when it has none, while memory keeps every turn for the session. A change of
- * [AppSettings.unsavedProviders] rewrites the store, and turns of a provider that is no longer
- * kept are dropped when the store is loaded.
+ * and left out when it has none, while memory keeps every turn for the session, including stored
+ * turns of a provider that is no longer kept. Nothing is written until the settings have been read
+ * from storage; a change of [AppSettings.unsavedProviders] rewrites the store.
  */
 class ThreadRepositoryImpl internal constructor(
     private val file: File,
     private val json: Json,
-    private val settings: StateFlow<AppSettings>,
+    private val settings: SettingsRepository,
     scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val writeIntervalMs: Long = WRITE_INTERVAL_MS,
@@ -62,7 +64,7 @@ class ThreadRepositoryImpl internal constructor(
     private val readStore: (File) -> String = { String(Files.readAllBytes(it.toPath())) },
 ) : ThreadRepository {
 
-    constructor(context: Context, json: Json, settings: StateFlow<AppSettings>, appScope: CoroutineScope) :
+    constructor(context: Context, json: Json, settings: SettingsRepository, appScope: CoroutineScope) :
         this(File(context.filesDir, FILE_NAME), json, settings, appScope)
 
     private val state = MutableStateFlow<List<SearchThread>>(emptyList())
@@ -88,9 +90,9 @@ class ThreadRepositoryImpl internal constructor(
 
     init {
         // Turning a provider off removes its stored turns; turning it on stores its in-memory ones.
-        val unsavedAtStart = settings.value.unsavedProviders
+        val unsavedAtStart = settings.settings.value.unsavedProviders
         scope.launch(io) {
-            settings.map { it.unsavedProviders }
+            settings.settings.map { it.unsavedProviders }
                 .distinctUntilChanged()
                 .dropWhile { it == unsavedAtStart }
                 .collect { dirty.trySend(Unit) }
@@ -102,6 +104,11 @@ class ThreadRepositoryImpl internal constructor(
                 Log.w(TAG, "Could not load threads; retaining the original store", e)
             }
             loadAttempted.complete(Unit)
+            // Only settings read from storage decide what is written: the defaults could drop turns the user keeps.
+            settings.loaded.first { it }
+            // Turns of a provider turned off just before the process died leave the file now.
+            val current = settings.settings.value
+            if (state.value.any { thread -> thread.turns.any { !current.savesHistory(it.provider) } }) dirty.trySend(Unit)
             var failures = 0
             while (true) {
                 dirty.receive()
@@ -196,9 +203,7 @@ class ThreadRepositoryImpl internal constructor(
             quarantine(e)
             emptyList()
         }
-        // A provider turned off just before the process died: its stored turns go now.
-        val current = settings.value
-        val repaired = stored.mapNotNull { it.keptBy(current)?.withoutStreamingTurns() }
+        val repaired = stored.map { it.withoutStreamingTurns() }
         // Threads changed while the store was unreadable are newer than their stored copies.
         val merged = synchronized(mutationLock) {
             val memory = state.value
@@ -237,9 +242,10 @@ class ThreadRepositoryImpl internal constructor(
     /** False when the save failed; the write is then signalled again so it is retried. */
     private suspend fun write(): Boolean = withContext(io) {
         fileLock.withLock {
-            if (needsReload) return@withLock true
+            // The writer waits for the settings; a direct flush before then leaves the write to it.
+            if (needsReload || !settings.loaded.value) return@withLock true
             try {
-                val current = settings.value
+                val current = settings.settings.value
                 writeSnapshot(state.value.mapNotNull { it.keptBy(current) })
                 true
             } catch (e: IOException) {

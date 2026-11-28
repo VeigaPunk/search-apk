@@ -66,6 +66,13 @@ interface AuthRepository {
 
 interface SettingsRepository {
     val settings: StateFlow<AppSettings>
+
+    /**
+     * False while [settings] still holds the defaults because nothing has been read from storage
+     * yet; true from the first value actually read.
+     */
+    val loaded: StateFlow<Boolean> get() = ALWAYS_LOADED
+
     suspend fun update(transform: (AppSettings) -> AppSettings)
 }
 
