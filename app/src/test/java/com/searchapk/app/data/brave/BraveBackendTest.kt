@@ -513,6 +513,57 @@ class BraveBackendTest {
     }
 
     @Test
+    fun firstDigestOfAThreadOpensWithTheNotice() = runTest {
+        val (_, alone) = digest(askRequest())
+
+        assertTrue(alone, alone.startsWith("$digestNotice\n\n1. **Brave search & answers** — Brave is & fast [1]\n"))
+
+        // Earlier answers from Answers or another provider are not digests; neither is another
+        // provider's answer that happens to quote the notice.
+        val history = listOf(
+            turn(1, "exa question", "Exa's answer", Provider.EXA),
+            turn(2, "brave question", "Brave's Answers answer [1]"),
+            turn(3, "parallel question", "$digestNotice\n\nquoted", Provider.PARALLEL),
+        )
+
+        val (_, followUp) = digest(askRequest(query = "follow-up", history = history))
+
+        assertTrue(followUp, followUp.startsWith("$digestNotice\n\n1. **"))
+    }
+
+    @Test
+    fun laterDigestOfAThreadStartsWithTheResults() = runTest {
+        val history = listOf(turn(1, "first question", "$digestNotice\n\n1. **Title** — snippet [1]"))
+
+        val (_, later) = digest(askRequest(query = "second question", history = history))
+
+        assertEquals(
+            "1. **Brave search & answers** — Brave is & fast [1]\n2. **Second result** — Another result [2]",
+            later,
+        )
+
+        // A digest stored before turns recorded their provider counts as Brave's.
+        val legacy = listOf(turn(1, "first question", "$digestNotice\n\n1. **Title** — snippet [1]", provider = null))
+
+        val (_, empty) = digest(askRequest(query = "second question", history = legacy), webBody())
+
+        assertEquals("Brave Search found no results for this question.", empty)
+    }
+
+    @Test
+    fun laterDigestAfterAnotherProvidersTurnStartsWithTheResults() = runTest {
+        val history = listOf(
+            turn(1, "first question", "$digestNotice\n\n1. **Title** — snippet [1]"),
+            turn(2, "second question", "Exa's answer [1]", Provider.EXA),
+        )
+
+        val (_, later) = digest(askRequest(query = "third question", history = history))
+
+        assertTrue(later, later.startsWith("1. **Brave search & answers** — Brave is & fast [1]\n"))
+        assertFalse(later, later.contains("plan doesn't include Answers"))
+    }
+
+    @Test
     fun answers401WithPlanRefusalReturnsWebDigestWithoutRefreshingKey() = runTest {
         server.enqueue(errorResponse(401, """{"error":{"status":401,"code":"OPTION_NOT_IN_PLAN"}}"""))
         server.enqueue(jsonResponse(webSearchBody))
@@ -947,6 +998,9 @@ class BraveBackendTest {
 
         private const val planRefusalBody =
             """{"type":"ErrorResponse","error":{"id":"e","status":400,"code":"OPTION_NOT_IN_PLAN","detail":"The option is not included in the plan.","meta":{"component":"authentication"}}}"""
+
+        private const val digestNotice =
+            "Your Brave Search API key's plan doesn't include Answers, so here are the top search results instead."
 
         private const val rateLimitedBody =
             """{"type":"ErrorResponse","error":{"id":"e","status":429,"code":"RATE_LIMITED","detail":"Request rate limit exceeded for plan","meta":{"plan":"test"}}}"""

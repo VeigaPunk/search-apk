@@ -242,15 +242,27 @@ class BraveBackend(
             parseWebSources(response.body.string())
         }
         if (results.isNotEmpty()) send(AnswerEvent.Sources(results))
-        send(AnswerEvent.TextDelta(fallbackText(results)))
+        send(AnswerEvent.TextDelta(fallbackText(results, withNotice = !noticeShown(request))))
     }
 
-    private fun fallbackText(results: List<Source>): String {
-        val builder = StringBuilder(FALLBACK_INTRO)
-        if (results.isEmpty()) {
-            builder.append("\n\n").append(FALLBACK_NO_RESULTS)
+    /**
+     * Whether an earlier turn of the thread is a Brave digest, which carried the notice already. A turn
+     * stored before turns recorded their provider counts too: only this backend writes the notice.
+     */
+    private fun noticeShown(request: AskRequest): Boolean = request.history.any { turn ->
+        (turn.provider == Provider.BRAVE || turn.provider == null) && turn.answer.trimStart().startsWith(FALLBACK_INTRO)
+    }
+
+    /**
+     * The digest: the notice that explains it, unless [withNotice] is false because the thread showed it
+     * already, then one line per result. Later digests thus start with what was found, which is also
+     * what the Library shows as the thread's preview.
+     */
+    private fun fallbackText(results: List<Source>, withNotice: Boolean): String {
+        val body = if (results.isEmpty()) {
+            FALLBACK_NO_RESULTS
         } else {
-            val lines = results.mapIndexed { index, source ->
+            results.mapIndexed { index, source ->
                 val number = index + 1
                 val title = plainDigestText(source.title).ifEmpty { plainDigestText(readableTitle(source.url)) }
                 buildString {
@@ -258,10 +270,9 @@ class BraveBackend(
                     source.snippet?.let(::plainDigestText)?.takeIf { it.isNotEmpty() }?.let { append(" — ").append(it) }
                     append(" [").append(number).append(']')
                 }
-            }
-            builder.append("\n\n").append(lines.joinToString("\n"))
+            }.joinToString("\n")
         }
-        return builder.toString()
+        return if (withNotice) "$FALLBACK_INTRO\n\n$body" else body
     }
 
     /**
