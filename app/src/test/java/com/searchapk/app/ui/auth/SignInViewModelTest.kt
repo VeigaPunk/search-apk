@@ -76,7 +76,6 @@ class SignInViewModelTest {
 
         override suspend fun switchTo(provider: Provider) = Unit
         override suspend fun signOut(provider: Provider) = Unit
-        override suspend fun signOut() = Unit
         override suspend fun credential(forceRefresh: Boolean): Credential = throw UnsupportedOperationException()
         override suspend fun credential(provider: Provider, forceRefresh: Boolean): Credential = throw UnsupportedOperationException()
     }

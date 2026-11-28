@@ -138,7 +138,6 @@ class FakeAuth(initial: AuthState = AuthState.SignedOut) : AuthRepository {
         }
     }
 
-    override suspend fun signOut(): Unit = throw UnsupportedOperationException("Sign out of one provider")
     override suspend fun credential(forceRefresh: Boolean): Credential = throw UnsupportedOperationException()
     override suspend fun credential(provider: Provider, forceRefresh: Boolean): Credential = throw UnsupportedOperationException()
 }

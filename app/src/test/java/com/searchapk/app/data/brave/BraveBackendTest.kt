@@ -765,8 +765,6 @@ class BraveBackendTest {
 
         override suspend fun signOut(provider: Provider) = Unit
 
-        override suspend fun signOut() = Unit
-
         /** [current] stands for Brave's credential, of whatever shape a test puts there. */
         override suspend fun credential(provider: Provider, forceRefresh: Boolean): Credential = credential(forceRefresh)
 

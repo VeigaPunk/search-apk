@@ -746,8 +746,6 @@ class ApiExaBackendTest {
 
         override suspend fun signOut(provider: Provider) = Unit
 
-        override suspend fun signOut() = Unit
-
         override suspend fun credential(forceRefresh: Boolean): Credential = credential(active, forceRefresh)
 
         override suspend fun credential(provider: Provider, forceRefresh: Boolean): Credential {

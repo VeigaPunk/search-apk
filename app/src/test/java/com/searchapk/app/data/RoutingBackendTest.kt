@@ -40,7 +40,6 @@ class RoutingBackendTest {
         override suspend fun signOut(provider: Provider) {
             credentials -= provider
         }
-        override suspend fun signOut() = Unit
         override suspend fun credential(forceRefresh: Boolean): Credential =
             credential(active ?: throw signedOut(), forceRefresh)
         override suspend fun credential(provider: Provider, forceRefresh: Boolean): Credential =

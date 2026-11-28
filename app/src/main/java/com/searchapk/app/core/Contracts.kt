@@ -31,17 +31,14 @@ interface AuthRepository {
      * running keep the provider they started with. Throws SearchException(UNAUTHORIZED) when
      * [provider] is not signed in.
      */
-    suspend fun switchTo(provider: Provider): Unit = throw UnsupportedOperationException()
+    suspend fun switchTo(provider: Provider)
 
     /**
      * Signs out of [provider] only (revoking its OAuth refresh token best-effort where the
      * provider supports it). When it was the active one, the first provider still signed in, in
      * [Provider] order, becomes active; when none is left the state is SignedOut.
      */
-    suspend fun signOut(provider: Provider): Unit = signOut()
-
-    /** Signs out of the active provider. */
-    suspend fun signOut()
+    suspend fun signOut(provider: Provider)
 
     /**
      * The active provider's credential, for choosing where a new request goes. Refreshes an
@@ -56,7 +53,7 @@ interface AuthRepository {
      * [provider] is not signed in, or when its refresh fails; a failed refresh signs out that
      * provider only.
      */
-    suspend fun credential(provider: Provider, forceRefresh: Boolean = false): Credential = credential(forceRefresh)
+    suspend fun credential(provider: Provider, forceRefresh: Boolean = false): Credential
 
     /**
      * Credential to retry with after the server refused [rejected] (a 401): the one of
@@ -64,7 +61,7 @@ interface AuthRepository {
      * credential: when another caller has already replaced it, the current one is returned, so a
      * late 401 for an old token does not refresh (and rotate) again.
      */
-    suspend fun credential(rejected: Credential): Credential = credential(forceRefresh = true)
+    suspend fun credential(rejected: Credential): Credential = credential(rejected.provider, forceRefresh = true)
 }
 
 interface SettingsRepository {

@@ -513,11 +513,6 @@ class AuthRepositoryImpl internal constructor(
         revoke(tokens)
     }
 
-    override suspend fun signOut() {
-        restored.join()
-        record.activeProvider()?.let { signOut(it) }
-    }
-
     /**
      * Revokes [tokens] best-effort. Exa has a revoke endpoint; Parallel and Brave have none: their
      * local credentials have already been forgotten on every auth path.
