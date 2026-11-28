@@ -60,9 +60,10 @@ the device. Provider use and any charges are governed by your account or plan.
 8. **Choose what is saved.** Each provider has a **Save history** switch. It is on by
    default for Exa and Parallel, off for Brave Search because Brave's standard terms
    allow only transient storage unless the key's plan grants storage rights. With it
-   off, answers last until the app closes and are never stored or exported; turning it
-   off also removes that provider's already saved answers. Threads saved by 0.4.0 or
-   earlier have no provider record and stay as they are.
+   off, that provider's answers stay visible until the app closes and are left out of
+   saved history and exports. Turning it off removes that provider's already saved
+   answers at the next history save, not instantly. Threads saved by 0.4.0 or earlier
+   have no provider record and stay as they are.
 9. **Sign out.** Settings has a **Sign out** for each provider. Signing out of the
    active one chooses the next signed-in provider; signing out of the last returns to
    the sign-in screen. Saved history stays unless its Save history switch is off.
