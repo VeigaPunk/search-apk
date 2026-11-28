@@ -3,6 +3,7 @@ package com.searchapk.app.data.threads
 import android.content.Context
 import android.util.Log
 import com.searchapk.app.core.AppSettings
+import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchThread
 import com.searchapk.app.core.SettingsRepository
 import com.searchapk.app.core.ThreadRepository
@@ -24,8 +25,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -51,7 +52,9 @@ import kotlinx.serialization.json.Json
  * Only kept turns ([AppSettings.savesHistory]) are written: a thread is stored with its kept turns
  * and left out when it has none, while memory keeps every turn for the session, including stored
  * turns of a provider that is no longer kept. Nothing is written until the settings have been read
- * from storage; a change of [AppSettings.unsavedProviders] rewrites the store.
+ * from storage, and each save keeps what the settings committed at that moment say. A settings
+ * change wakes the writer, so once it is idle the file holds memory under the latest committed
+ * settings, however quickly a switch went off and back on.
  */
 class ThreadRepositoryImpl internal constructor(
     private val file: File,
@@ -88,14 +91,22 @@ class ThreadRepositoryImpl internal constructor(
     private val deleted = HashSet<String>()
     private val mutationLock = Any()
 
+    /**
+     * What the file holds: [source] with the turns [policy] keeps, or all of [source] when [policy]
+     * is null (as read, or cleared), saved while the settings were at [revision]. Null when unknown:
+     * the next save writes. Set under [fileLock].
+     */
+    private class OnDisk(val source: List<SearchThread>, val policy: Set<Provider>?, val revision: Long)
+    private val onDisk = MutableStateFlow<OnDisk?>(null)
+
     init {
-        // Turning a provider off removes its stored turns; turning it on stores its in-memory ones.
-        val unsavedAtStart = settings.settings.value.unsavedProviders
+        // Every committed settings change wakes the writer: the revision counts an undone change too, which
+        // [AppSettings] equality would conflate into none. A published policy other than the one the file was
+        // saved with does as well (a settings repository may keep no revision).
         scope.launch(io) {
-            settings.settings.map { it.unsavedProviders }
-                .distinctUntilChanged()
-                .dropWhile { it == unsavedAtStart }
-                .collect { dirty.trySend(Unit) }
+            combine(settings.revision, settings.settings, onDisk) { revision, published, saved ->
+                saved == null || saved.revision != revision || saved.policy != published.unsavedProviders
+            }.collect { stale -> if (stale) dirty.trySend(Unit) }
         }
         scope.launch(io) {
             try {
@@ -106,9 +117,6 @@ class ThreadRepositoryImpl internal constructor(
             loadAttempted.complete(Unit)
             // Only settings read from storage decide what is written: the defaults could drop turns the user keeps.
             settings.loaded.first { it }
-            // Turns of a provider turned off just before the process died leave the file now.
-            val current = settings.settings.value
-            if (state.value.any { thread -> thread.turns.any { !current.savesHistory(it.provider) } }) dirty.trySend(Unit)
             var failures = 0
             while (true) {
                 dirty.receive()
@@ -154,6 +162,7 @@ class ThreadRepositoryImpl internal constructor(
                 try {
                     deleteQuarantines()
                     writeSnapshot(emptyList())
+                    onDisk.value = OnDisk(emptyList(), null, settings.revision.value)
                 } catch (e: IOException) {
                     // Memory is already empty; the writer retries the empty snapshot.
                     Log.w(TAG, "Could not clear stored threads", e)
@@ -212,6 +221,8 @@ class ThreadRepositoryImpl internal constructor(
             next
         }
         needsReload = false
+        // The file holds what was read; it is rewritten when memory or the settings call for it.
+        onDisk.value = if (merged == stored) OnDisk(merged, null, settings.revision.value) else null
         // After the threads, so no reader sees "loaded" with the list still empty.
         read.value = true
         if (merged != stored) dirty.trySend(Unit)
@@ -245,10 +256,7 @@ class ThreadRepositoryImpl internal constructor(
             // The writer waits for the settings; a direct flush before then leaves the write to it.
             if (needsReload || !settings.loaded.value) return@withLock true
             try {
-                // What is committed now, not the published copy that can lag an edit that has returned.
-                // A failed read fails the save, which is retried: no fallback policy ever decides a write.
-                val current = settings.committed()
-                writeSnapshot(state.value.mapNotNull { it.keptBy(current) })
+                save()
                 true
             } catch (e: IOException) {
                 // Memory stays authoritative; without a retry a finished answer could reload as stopped.
@@ -257,6 +265,26 @@ class ThreadRepositoryImpl internal constructor(
                 false
             }
         }
+    }
+
+    /**
+     * Brings the file in line with memory under the settings committed now; nothing is written when
+     * it already is. The caller holds [fileLock].
+     */
+    private suspend fun save() {
+        // Before the settings: a change committed after this read raises the revision again and wakes the writer.
+        val revision = settings.revision.value
+        // What is committed now, not the published copy that can lag an edit that has returned.
+        // A failed read fails the save, which is retried: no fallback policy ever decides a write.
+        val current = settings.committed()
+        val policy = current.unsavedProviders
+        val source = state.value
+        val saved = onDisk.value
+        if (saved != null && saved.source === source && saved.policy == policy && saved.revision == revision) return
+        val inStore = saved != null && saved.source === source &&
+            (saved.policy == policy || saved.policy == null && source.all { it.keptBy(current) === it })
+        if (!inStore) writeSnapshot(source.mapNotNull { it.keptBy(current) })
+        onDisk.value = OnDisk(source, policy, revision)
     }
 
     /** The caller holds [fileLock]. */

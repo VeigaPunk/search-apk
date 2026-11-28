@@ -86,6 +86,31 @@ class ThreadRepositoryImplTest {
         override fun dispatch(context: CoroutineContext, block: Runnable) = Unit
     }
 
+    /** Runs its tasks only when told to, one at a time and in order, so a test can choose an interleaving. */
+    private class Queue : CoroutineDispatcher() {
+        private val tasks = ArrayDeque<Runnable>()
+        override fun dispatch(context: CoroutineContext, block: Runnable) = tasks.addLast(block)
+        fun next() = tasks.removeFirst().run()
+        fun drain() {
+            while (tasks.isNotEmpty()) next()
+        }
+    }
+
+    /**
+     * Settings whose published copy never catches up with storage, as when the copy runs behind two
+     * quick changes and sees only the last, which equals the first. Updates count in [revision].
+     */
+    private class LaggingSettings(published: AppSettings) : SettingsRepository {
+        override val settings = MutableStateFlow(published)
+        override val revision = MutableStateFlow(0L)
+        private var stored = published
+        override suspend fun committed() = stored
+        override suspend fun update(transform: (AppSettings) -> AppSettings) {
+            stored = transform(stored)
+            revision.update { it + 1 }
+        }
+    }
+
     /** The writer loop runs on the test scheduler as foreground work, so advanceUntilIdle drives it. */
     private fun TestScope.repository(settings: SettingsRepository = this@ThreadRepositoryImplTest.settings): ThreadRepositoryImpl {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -558,5 +583,58 @@ class ThreadRepositoryImplTest {
         testScheduler.advanceTimeBy(60_000) // the retry reads it
         advanceUntilIdle()
         assertEquals(emptyMap<String, List<String>>(), storedTurnIds())
+    }
+
+    private fun braveThread() = thread("b", 1, turn("b1", answer = "Brave answer", provider = Provider.BRAVE))
+
+    @Test
+    fun `a switch turned on and back off before the writer notices leaves no Brave answer on disk`() {
+        val queue = Queue()
+        val switch = StoredSettings()
+        val repo = ThreadRepositoryImpl(file, json, switch, CoroutineScope(SupervisorJob() + queue), io = queue, writeIntervalMs = 0)
+        queue.drain()
+
+        runBlocking { repo.upsert(braveThread()) } // the writer is woken first
+        switch.settings.value = AppSettings(unsavedProviders = emptySet()) // then the settings observer
+        queue.next() // the writer saves under the setting committed now: Brave Search answers kept
+        assertTrue(file.readText().contains("Brave answer"))
+        switch.settings.value = AppSettings() // off again before the observer has run
+        queue.drain()
+
+        assertFalse("Brave remains on disk after the switch returned to off", file.readText().contains("Brave answer"))
+    }
+
+    @Test
+    fun `a switch turned off and back on before the writer notices leaves the Brave answer on disk`() {
+        val queue = Queue()
+        val switch = StoredSettings(AppSettings(unsavedProviders = emptySet()))
+        val repo = ThreadRepositoryImpl(file, json, switch, CoroutineScope(SupervisorJob() + queue), io = queue, writeIntervalMs = 0)
+        queue.drain()
+
+        runBlocking { repo.upsert(braveThread()) }
+        switch.settings.value = AppSettings()
+        queue.next() // saved without the Brave answer: not kept at that moment
+        assertFalse(file.readText().contains("Brave answer"))
+        switch.settings.value = AppSettings(unsavedProviders = emptySet())
+        queue.drain()
+
+        assertTrue("the kept Brave answer is missing after the switch returned to on", file.readText().contains("Brave answer"))
+    }
+
+    @Test
+    fun `every committed change is saved even when the published settings never show it`() = runTest {
+        val lagging = LaggingSettings(AppSettings())
+        val repo = repository(lagging)
+        repo.upsert(braveThread())
+        advanceUntilIdle()
+        assertFalse(file.readText().contains("Brave answer"))
+
+        lagging.update { it.copy(unsavedProviders = emptySet()) }
+        advanceUntilIdle()
+        assertTrue("a committed change to keep Brave was not saved", file.readText().contains("Brave answer"))
+
+        lagging.update { AppSettings() }
+        advanceUntilIdle()
+        assertFalse("a committed change back to off was not saved", file.readText().contains("Brave answer"))
     }
 }

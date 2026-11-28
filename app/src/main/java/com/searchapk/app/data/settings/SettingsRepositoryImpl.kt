@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -86,6 +87,9 @@ class SettingsRepositoryImpl internal constructor(
     private val read = MutableStateFlow(initial != null)
     override val loaded: StateFlow<Boolean> = read.asStateFlow()
 
+    private val commits = MutableStateFlow(0L)
+    override val revision: StateFlow<Long> = commits.asStateFlow()
+
     init {
         scope.launch {
             values.collect {
@@ -100,11 +104,17 @@ class SettingsRepositoryImpl internal constructor(
     override suspend fun committed(): AppSettings = store.data.first().toSettings()
 
     override suspend fun update(transform: (AppSettings) -> AppSettings) {
-        store.edit { prefs ->
-            val next = transform(prefs.toSettings())
-            prefs[THEME] = next.theme.name
-            prefs[DEFAULT_MODE] = next.defaultMode.name
-            prefs[UNSAVED_PROVIDERS] = next.unsavedProviders.mapTo(HashSet()) { it.name }
+        try {
+            store.edit { prefs ->
+                val next = transform(prefs.toSettings())
+                prefs[THEME] = next.theme.name
+                prefs[DEFAULT_MODE] = next.defaultMode.name
+                prefs[UNSAVED_PROVIDERS] = next.unsavedProviders.mapTo(HashSet()) { it.name }
+            }
+        } finally {
+            // After the commit, so whoever sees the new revision reads the new settings. Also after a
+            // failed or cancelled edit, which may have been committed all the same.
+            commits.update { it + 1 }
         }
     }
 

@@ -84,7 +84,18 @@ interface SettingsRepository {
      */
     suspend fun committed(): AppSettings = settings.value
 
+    /**
+     * Grows after each [update] has been committed, even one that leaves the settings as they were,
+     * so a change and its undo are two changes here while [settings] may show neither. A repository
+     * whose [settings] is its store (a test double) may keep it at 0.
+     */
+    val revision: StateFlow<Long> get() = UNCOUNTED
+
     suspend fun update(transform: (AppSettings) -> AppSettings)
+
+    private companion object {
+        val UNCOUNTED: StateFlow<Long> = MutableStateFlow(0L)
+    }
 }
 
 interface SearchBackend {

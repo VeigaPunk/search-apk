@@ -12,9 +12,12 @@ import com.searchapk.app.core.ThemeMode
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
@@ -189,5 +192,24 @@ class SettingsRepositoryImplTest {
         reads.send(Result.success(preferencesOf(SettingsRepositoryImpl.THEME to "LIGHT", SettingsRepositoryImpl.DEFAULT_MODE to "PRO")))
         val next = withTimeout(5_000) { repository.settings.first { it.theme == ThemeMode.LIGHT } }
         assertEquals(AppSettings(ThemeMode.LIGHT, SearchMode.PRO), next)
+    }
+
+    @Test
+    fun committedSettingsAndTheRevisionFollowEveryUpdateBeforeThePublishedCopy() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scopes += it }
+        val store = PreferenceDataStoreFactory.create(scope = scope, produceFile = ::file)
+        // Nothing copies the store into `settings`: the dispatcher of its collector never runs anything.
+        val stalled = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) = Unit
+        }
+        val repository = SettingsRepositoryImpl(store, CoroutineScope(SupervisorJob() + stalled))
+
+        repository.update { it.copy(unsavedProviders = emptySet()) }
+        assertEquals(emptySet<Provider>(), repository.committed().unsavedProviders)
+        assertEquals(setOf(Provider.BRAVE), repository.settings.value.unsavedProviders)
+
+        repository.update { it.copy(unsavedProviders = setOf(Provider.BRAVE)) } // undone: equal to the start
+        repository.update { it } // nothing changed, still committed
+        assertEquals("a change, its undo and a no-op are three commits", 3L, repository.revision.value)
     }
 }
