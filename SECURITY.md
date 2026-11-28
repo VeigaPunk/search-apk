@@ -19,11 +19,23 @@ and the steps to reproduce.
 
 ## Scope
 
-The Android app in this repository. It keeps your provider API key or OAuth tokens
-encrypted on the device and sends requests only to the provider you signed in to.
+The Android app in this repository. You can sign in to several providers at once. Each
+credentialed request goes straight from your device to the provider assigned to that
+question; the app has no server of its own, no analytics and no ads. A follow-up to
+another provider carries your earlier questions but never the other provider's
+answers.
+
+Your signed-in keys and tokens are stored encrypted on the device, never backed up or
+transferred. A per-provider **Save history** switch controls whether that provider's
+answers are kept on the device or exported. Source favicons and article images are
+fetched from the sites or image servers that host them; for Brave results that is
+Brave's image proxy, not the original site. Exported and shared text goes to the
+destination you choose.
+
 Problems in Exa, Parallel or Brave Search themselves belong with those providers.
-`tools/fixture-server` is a local test tool and is not meant to be reachable from a
-network.
+Their own terms govern storage and sharing of results, and you are responsible for the
+terms of your plan. `tools/fixture-server` is a local test tool and is not meant to be
+reachable from a network.
 
 ## Checking a download
 
