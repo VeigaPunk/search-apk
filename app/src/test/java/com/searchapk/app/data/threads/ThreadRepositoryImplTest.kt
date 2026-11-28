@@ -16,6 +16,8 @@ import com.searchapk.app.core.savesHistory
 import com.searchapk.app.data.settings.SettingsRepositoryImpl
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -917,5 +919,34 @@ class ThreadRepositoryImplTest {
         } finally {
             file.deleteRecursively() // the retry can succeed, so the writer goes idle
         }
+    }
+
+    /** Runs [block] with [directory]'s permissions set to [mode] until [block] calls `restore` or returns. */
+    private inline fun <T> withDirectoryMode(directory: File, mode: String, block: (restore: () -> Unit) -> T): T {
+        val original = Files.getPosixFilePermissions(directory.toPath())
+        val restore = { Files.setPosixFilePermissions(directory.toPath(), original) }
+        Files.setPosixFilePermissions(directory.toPath(), PosixFilePermissions.fromString(mode))
+        try {
+            return block { restore() }
+        } finally {
+            restore()
+        }
+    }
+
+    @Test
+    fun `a temp file that cannot be deleted at startup is deleted once storage recovers`() = runTest {
+        file.writeText("""{"version":1,"threads":[]}""") // already what the settings call for
+        tmp.writeText("Brave answer") // a process died while writing
+        withDirectoryMode(folder.root, "r-xr-xr-x") { restore -> // readable, not writable
+            repository()
+            runCurrent()
+            assertTrue("the deletion was expected to fail", tmp.exists())
+
+            restore() // storage recovers; nothing else changes
+            testScheduler.advanceTimeBy(120_000)
+            advanceUntilIdle()
+        }
+
+        assertFalse("the writer went idle without deleting the temp file", tmp.exists())
     }
 }

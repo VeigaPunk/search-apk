@@ -55,7 +55,9 @@ import kotlinx.serialization.json.jsonObject
  * writes per second at most and the last change is always written. A failed save is retried with a
  * delay that doubles up to [WRITE_RETRY_MAX_DELAY_MS]; a store that could not be read is read again
  * before each save and never overwritten unread. Each save goes to a temp file that is fsynced and
- * renamed over the real one, so a crash never leaves a half-written file.
+ * renamed over the real one, so a crash never leaves a half-written file; a temp file left by a
+ * failed save or by a process that died while writing is deleted by the next save, retried until
+ * the deletion succeeds.
  *
  * Only kept turns ([AppSettings.savesHistory]) are written: a thread is stored with its kept turns
  * and left out when it has none, while memory keeps every turn for the session, including stored
@@ -100,6 +102,12 @@ class ThreadRepositoryImpl internal constructor(
 
     /** Whether recovery copies of a damaged store, made by earlier versions, may still exist. Under [fileLock]. */
     private var oldCopiesLeft = true
+
+    /**
+     * Whether a temp file may still exist: one from a process that died while writing, or one whose
+     * deletion failed. Under [fileLock].
+     */
+    private var tempLeft = true
 
     /**
      * Ids deleted in this process. Deletion is final: an upsert racing a delete (a turn finishing
@@ -216,7 +224,6 @@ class ThreadRepositoryImpl internal constructor(
 
     /** Called under [fileLock]. Only a successful load or an explicit clear enables writes. */
     private fun load() {
-        tempFile().delete()
         val text = try {
             readStore(file)
         } catch (_: NoSuchFileException) {
@@ -302,6 +309,16 @@ class ThreadRepositoryImpl internal constructor(
     }
 
     /**
+     * Deletes the temp file of a write that failed or was never finished: it can hold answers that
+     * are no longer kept. A failure throws and leaves [tempLeft] set, so the next save tries again.
+     * Called under [fileLock].
+     */
+    private fun deleteTemp() {
+        Files.deleteIfExists(tempFile().toPath())
+        tempLeft = false
+    }
+
+    /**
      * False when the save failed, a store that could not be read included; the write is then
      * signalled again so it is retried.
      */
@@ -315,6 +332,8 @@ class ThreadRepositoryImpl internal constructor(
                     if (needsReload) load()
                     save()
                 } finally {
+                    // Also when the store needs no rewrite; a failure fails the save, so it is retried.
+                    if (tempLeft) deleteTemp()
                     if (oldCopiesLeft) deleteOldCopies()
                 }
                 true
@@ -361,14 +380,16 @@ class ThreadRepositoryImpl internal constructor(
     private fun writeSnapshot(threads: List<SearchThread>) {
         file.parentFile?.mkdirs()
         val tmp = tempFile()
+        tempLeft = true
         try {
             FileOutputStream(tmp).use { out ->
                 out.write(json.encodeToString(Store.serializer(), Store(threads = threads)).toByteArray())
                 out.fd.sync()
             }
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            tempLeft = false
         } finally {
-            tmp.delete() // Already gone after the rename.
+            if (tempLeft) deleteTemp()
         }
     }
 
