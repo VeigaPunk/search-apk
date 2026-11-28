@@ -43,15 +43,19 @@ interface AuthRepository {
     /**
      * The active provider's credential, for choosing where a new request goes. Refreshes an
      * expired OAuth access token; forceRefresh = true refreshes even a fresh one. Throws
-     * SearchException(UNAUTHORIZED) when signed out or when the refresh fails.
+     * SearchException(UNAUTHORIZED) when signed out, or when the provider refuses the refresh for
+     * good, which signs that provider out. A transient refresh failure (no connection, too many
+     * requests, a server error) throws its own kind (NETWORK, RATE_LIMITED, SERVER) and keeps the
+     * session.
      */
     suspend fun credential(forceRefresh: Boolean = false): Credential
 
     /**
      * [provider]'s credential whether or not it is the active one, so a request keeps its
      * provider when the user switches while it runs. Throws SearchException(UNAUTHORIZED) when
-     * [provider] is not signed in, or when its refresh fails; a failed refresh signs out that
-     * provider only.
+     * [provider] is not signed in, or when the provider refuses the refresh for good, which signs
+     * out that provider only. A transient refresh failure throws its own kind (NETWORK,
+     * RATE_LIMITED, SERVER) and keeps the session.
      */
     suspend fun credential(provider: Provider, forceRefresh: Boolean = false): Credential
 
