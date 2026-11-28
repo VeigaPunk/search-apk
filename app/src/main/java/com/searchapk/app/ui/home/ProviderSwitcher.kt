@@ -4,6 +4,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -168,20 +169,25 @@ private fun ProviderSheetRow(status: ProviderStatus, onClick: () -> Unit) {
             content = if (active) colors.onAccent else colors.textMuted,
         )
         Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(status.provider.label, style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
-            Text(
-                session?.let(::sessionLine) ?: "Not signed in",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textMuted,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        when {
-            active -> Icon(Icons.Outlined.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
-            session == null -> Text("Sign in", style = MaterialTheme.typography.labelLarge, color = colors.accent)
+        FlowRow(
+            Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column {
+                Text(status.provider.label, style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                Text(
+                    session?.let(::sessionLine) ?: "Not signed in",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            when {
+                active -> Icon(Icons.Outlined.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
+                session == null -> Text("Sign in", style = MaterialTheme.typography.labelLarge, color = colors.accent)
+            }
         }
     }
 }
