@@ -165,7 +165,7 @@ private fun pageRows(thread: SearchThread): List<PageRow> = buildList {
 }
 
 /**
- * The Perplexity-style answer page for one thread: top bar, the turns as a lazy list, and a
+ * The answer page for one thread: top bar, the turns as a lazy list, and a
  * sticky ask bar that rides above the keyboard.
  *
  * Scrolling: a new turn scrolls its question to the top; while it streams the list follows the

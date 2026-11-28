@@ -222,7 +222,7 @@ private fun TabShell(
 
 private val BottomBarHeight: Dp = 60.dp
 
-/** Flat Perplexity-style bar: hairline top border, icon over a small label, no indicator pill. */
+/** Flat bottom bar: hairline top border, icon over a small label, no indicator pill. */
 @Composable
 private fun BottomBar(tabs: NavHostController) {
     val colors = AppTheme.colors

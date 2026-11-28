@@ -110,7 +110,7 @@ val Focus.icon: ImageVector
 
 private const val MAX_VISIBLE_LINES = 6
 
-/** Perplexity-style rounded ask field with mode + focus pickers and a send / stop button. */
+/** Rounded ask field with mode + focus pickers and a send / stop button. */
 @Composable
 fun AskBar(
     value: String,
