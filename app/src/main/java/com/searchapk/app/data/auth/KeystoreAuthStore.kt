@@ -59,7 +59,7 @@ internal class KeystoreAuthStore(context: Context, private val json: Json) : Aut
             }
         }
         return try {
-            json.decodeFromString(AuthRecord.serializer(), plain.decodeToString())
+            json.decodeFromString(AuthRecordSerializer, plain.decodeToString())
         } catch (e: IllegalArgumentException) {
             // kotlinx.serialization's SerializationException: the decrypted bytes are not a record.
             discard(e.javaClass.name)
@@ -67,7 +67,7 @@ internal class KeystoreAuthStore(context: Context, private val json: Json) : Aut
     }
 
     override fun save(record: AuthRecord) {
-        val payload = encrypt(json.encodeToString(AuthRecord.serializer(), record).encodeToByteArray())
+        val payload = encrypt(json.encodeToString(AuthRecordSerializer, record).encodeToByteArray())
         val out = file.startWrite()
         try {
             out.write(payload)

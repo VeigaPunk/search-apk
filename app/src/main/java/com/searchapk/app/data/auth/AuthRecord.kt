@@ -2,22 +2,66 @@ package com.searchapk.app.data.auth
 
 import com.searchapk.app.core.Provider
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonTransformingSerializer
 
 /**
  * Everything the auth layer persists, stored as one encrypted record (see [KeystoreAuthStore]).
- * At most one of [apiKey] and [tokens] is set, and it decides the signed-in provider. [clients]
- * survives sign-out so the app registers with each provider's authorization server only once
- * per install. At most one of [pending] and [device] is set: one sign-in attempt at a time.
+ * [sessions] holds one session per signed-in provider; [active] names the one new requests go to.
+ * [clients] survives sign-out so the app registers with each provider's authorization server only
+ * once per install. At most one of [pending] and [device] is set: one sign-in attempt at a time.
  */
 @Serializable
 internal data class AuthRecord(
-    val apiKey: StoredApiKey? = null,
-    val tokens: StoredTokens? = null,
-    val profile: Profile? = null,
+    val sessions: Map<Provider, StoredSession> = emptyMap(),
+    val active: Provider? = null,
     val clients: Map<Provider, RegisteredClient> = emptyMap(),
     val pending: PendingAuthorization? = null,
     val device: PendingDeviceAuthorization? = null,
-)
+) {
+    /** [active], or the first signed-in provider in [Provider] order should it name none; null when signed out. */
+    fun activeProvider(): Provider? = active?.takeIf { it in sessions } ?: Provider.entries.firstOrNull { it in sessions }
+
+    /** [session] replaces any earlier session of its provider, which becomes active. */
+    fun signedIn(session: StoredSession): AuthRecord =
+        copy(sessions = sessions + (session.provider to session), active = session.provider)
+
+    /** Without [provider]'s session; when it was active, the first one left in [Provider] order becomes active. */
+    fun signedOut(provider: Provider): AuthRecord {
+        val left = sessions - provider
+        return copy(sessions = left, active = active?.takeIf { it in left } ?: Provider.entries.firstOrNull { it in left })
+    }
+}
+
+/** One provider's session: exactly one of [apiKey] and [tokens]; [profile] goes with [tokens]. */
+@Serializable
+internal data class StoredSession(
+    val apiKey: StoredApiKey? = null,
+    val tokens: StoredTokens? = null,
+    val profile: Profile? = null,
+) {
+    val provider: Provider
+        get() = apiKey?.provider ?: tokens?.provider ?: error("a stored session holds a key or tokens")
+}
+
+/**
+ * Reads an [AuthRecord] written by any version. Up to 0.4.0 the record held one session at its
+ * top level (`apiKey` or `tokens`, with `profile`): it becomes the only session, and the active one.
+ */
+internal object AuthRecordSerializer : JsonTransformingSerializer<AuthRecord>(AuthRecord.serializer()) {
+    private val singleSessionFields = setOf("apiKey", "tokens", "profile")
+
+    override fun transformDeserialize(element: JsonElement): JsonElement {
+        if (element !is JsonObject || singleSessionFields.none { it in element }) return element
+        val rest = element - singleSessionFields
+        val provider = listOf("apiKey", "tokens").firstNotNullOfOrNull { (element[it] as? JsonObject)?.get("provider") as? JsonPrimitive }
+            ?: return JsonObject(rest)
+        val session = JsonObject(element.filterKeys { it in singleSessionFields })
+        return JsonObject(rest + mapOf("sessions" to JsonObject(mapOf(provider.content to session)), "active" to provider))
+    }
+}
 
 /** A key the user pasted, already validated against [provider]'s API. */
 @Serializable

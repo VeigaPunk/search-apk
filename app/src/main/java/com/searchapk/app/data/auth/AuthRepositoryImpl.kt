@@ -40,11 +40,11 @@ import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 
 /**
- * Sign-in with one provider at a time: OAuth (dynamic client registration, the provider's page in a
- * Custom Tab) for providers with an [OAuthConfig], by authorization code + PKCE or by device
- * authorization as its [OAuthFlow] says, or a bring-your-own API key for any provider. Signing in
- * replaces whatever session was stored. Credentials live encrypted in [AuthStore]; [state] mirrors
- * what is stored.
+ * Sign-in with several providers at once, one session each: OAuth (dynamic client registration,
+ * the provider's page in a Custom Tab) for providers with an [OAuthConfig], by authorization code +
+ * PKCE or by device authorization as its [OAuthFlow] says, or a bring-your-own API key for any
+ * provider. Signing in replaces only that provider's session and makes it the active one.
+ * Credentials live encrypted in [AuthStore]; [state] mirrors what is stored.
  */
 class AuthRepositoryImpl internal constructor(
     private val store: AuthStore,
@@ -101,8 +101,11 @@ class AuthRepositoryImpl internal constructor(
     /** In-memory copy of the stored record; replaced only under [writeLock] after a successful save. */
     @Volatile private var record = AuthRecord()
 
-    /** Guarded by [refreshLock]. Runs in [scope] so a cancelled caller cannot lose a rotated refresh token. */
-    private var refreshJob: Deferred<Credential>? = null
+    /**
+     * Each provider's refresh in flight, guarded by [refreshLock]: one at a time per provider, any
+     * number of providers at once. Runs in [scope] so a cancelled caller cannot lose a rotated refresh token.
+     */
+    private val refreshes = mutableMapOf<Provider, Deferred<Credential>>()
 
     private val attempt = AtomicReference<Attempt?>(null)
 
@@ -123,8 +126,13 @@ class AuthRepositoryImpl internal constructor(
         if (trimmed.isEmpty()) throw SearchException(SearchException.Kind.UNAUTHORIZED, "Enter your ${provider.label} API key.")
         restored.join()
         keys.validate(provider, trimmed)
-        update { AuthRecord(apiKey = StoredApiKey(provider, trimmed), clients = it.clients) }
-        return Session.ApiKey(provider, keyPreview(trimmed)).also { _state.value = AuthState.SignedIn(it) }
+        var replaced: StoredTokens? = null
+        update {
+            replaced = it.sessions[provider]?.tokens
+            it.signedIn(StoredSession(apiKey = StoredApiKey(provider, trimmed))).copy(pending = null, device = null)
+        }
+        revoke(replaced)
+        return Session.ApiKey(provider, keyPreview(trimmed))
     }
 
     override suspend fun signInWithAccount(provider: Provider, activity: Activity): Session.Account {
@@ -370,20 +378,24 @@ class AuthRepositoryImpl internal constructor(
         }
     }
 
-    /** Stores the session [tokens] open, unless [pending] was dropped or replaced meanwhile. */
+    /** Stores the session [tokens] open next to the others, unless [pending] was dropped or replaced meanwhile. */
     private suspend fun finishDevice(pending: PendingDeviceAuthorization, tokens: TokenResponse): Session.Account {
         val stored = accountTokens(pending.provider, tokens, pending.clientId, pending.tokenEndpoint, pending.revocationEndpoint)
         var applied = false
+        var replaced: StoredTokens? = null
         val saved = update { current ->
             if (current.device != pending) {
                 current
             } else {
                 applied = true
-                AuthRecord(tokens = stored, profile = TokenClaims.profile(json, tokens), clients = current.clients)
+                replaced = current.sessions[pending.provider]?.tokens
+                current.signedIn(StoredSession(tokens = stored, profile = TokenClaims.profile(json, tokens)))
+                    .copy(pending = null, device = null)
             }
         }
         if (!applied) throw cancelled()
-        return publishAccount(saved)
+        revoke(replaced)
+        return accountOf(saved, pending.provider)
     }
 
     /**
@@ -469,7 +481,7 @@ class AuthRepositoryImpl internal constructor(
                 return@launch
             }
             _redirect.value = outcome.exceptionOrNull()
-                ?.takeIf { _state.value !is AuthState.SignedIn }
+                ?.takeIf { provider.let { it == null || it !in record.sessions } }
                 ?.takeUnless { it is SearchException && it.kind == SearchException.Kind.CANCELLED }
                 ?.let { RedirectState.Failed(it.message ?: "Sign-in failed. Try again.", provider) }
                 ?: RedirectState.Idle
@@ -481,39 +493,69 @@ class AuthRepositoryImpl internal constructor(
         _redirect.update { if (it is RedirectState.Failed) RedirectState.Idle else it }
     }
 
+    override suspend fun switchTo(provider: Provider) {
+        restored.join()
+        update { if (provider in it.sessions) it.copy(active = provider) else throw notSignedIn(provider) }
+    }
+
+    override suspend fun signOut(provider: Provider) {
+        restored.join()
+        var tokens: StoredTokens? = null
+        update { current ->
+            tokens = current.sessions[provider]?.tokens
+            // A sign-in to this provider still under way would sign it back in.
+            current.signedOut(provider).copy(
+                pending = current.pending?.takeUnless { it.provider == provider },
+                device = current.device?.takeUnless { it.provider == provider },
+            )
+        }
+        _redirect.value = RedirectState.Idle
+        revoke(tokens)
+    }
+
     override suspend fun signOut() {
         restored.join()
-        val tokens = record.tokens
-        update { AuthRecord(clients = it.clients) }
-        _redirect.value = RedirectState.Idle
-        _state.value = AuthState.SignedOut
-        // Exa revokes best-effort. Parallel and Brave have no revoke endpoint: their local
-        // credentials have already been forgotten on every auth path.
+        record.activeProvider()?.let { signOut(it) }
+    }
+
+    /**
+     * Revokes [tokens] best-effort. Exa has a revoke endpoint; Parallel and Brave have none: their
+     * local credentials have already been forgotten on every auth path.
+     */
+    private fun revoke(tokens: StoredTokens?) {
+        val endpoint = tokens?.revocationEndpoint ?: return
         scope.launch {
-            val endpoint = tokens?.revocationEndpoint ?: return@launch
             val (token, hint) = tokens.refreshToken?.let { it to "refresh_token" } ?: (tokens.accessToken to "access_token")
             runCatching { withContext(NonCancellable) { oauth.revoke(endpoint, tokens.clientId, token, hint) } }
         }
     }
 
-    override suspend fun credential(forceRefresh: Boolean): Credential = current(rejected = null, forceRefresh)
-
-    override suspend fun credential(rejected: Credential): Credential = current(rejected, forceRefresh = false)
-
-    private suspend fun current(rejected: Credential?, forceRefresh: Boolean): Credential {
+    override suspend fun credential(forceRefresh: Boolean): Credential {
         restored.join()
-        val seen = record
-        seen.apiKey?.let { return Credential.ApiKey(it.provider, it.key) }
+        return current(record.activeProvider() ?: throw signedOut(), rejected = null, forceRefresh)
+    }
+
+    override suspend fun credential(provider: Provider, forceRefresh: Boolean): Credential =
+        current(provider, rejected = null, forceRefresh)
+
+    override suspend fun credential(rejected: Credential): Credential = current(rejected.provider, rejected, forceRefresh = false)
+
+    private suspend fun current(provider: Provider, rejected: Credential?, forceRefresh: Boolean): Credential {
+        restored.join()
+        val seen = record.sessions[provider] ?: throw notSignedIn(provider)
+        seen.apiKey?.let { return it.credential() }
         val tokens = seen.tokens ?: throw signedOut()
         if (!forceRefresh && rejected != tokens.bearer() && tokens.isFresh()) return tokens.bearer()
 
         val job = refreshLock.withLock {
-            val latest = record.tokens ?: throw signedOut()
+            val now = record.sessions[provider] ?: throw notSignedIn(provider)
+            now.apiKey?.let { return it.credential() }
+            val latest = now.tokens ?: throw signedOut()
             // Another caller refreshed while this one waited: its token is the fresh one.
             if (latest.accessToken != tokens.accessToken && latest.isFresh()) return latest.bearer()
             // Only the token that was refused needs replacing; a 401 for an older one is already handled.
             if (!forceRefresh && rejected != latest.bearer() && latest.isFresh()) return latest.bearer()
-            refreshJob?.takeIf { it.isActive } ?: scope.async(io) { refresh(latest) }.also { refreshJob = it }
+            refreshes[provider]?.takeIf { it.isActive } ?: scope.async(io) { refresh(latest) }.also { refreshes[provider] = it }
         }
         return job.await()
     }
@@ -545,17 +587,18 @@ class AuthRepositoryImpl internal constructor(
         )
         val claims = TokenClaims.profile(json, response)
         var applied = false
-        val saved = update { current ->
+        update { current ->
+            val session = current.sessions[provider]
             // Signed out (or signed in afresh) while the refresh was in flight: drop the result.
-            if (current.tokens != latest) {
+            if (session?.tokens != latest) {
                 current
             } else {
                 applied = true
-                current.copy(tokens = renewed, profile = (current.profile ?: Profile()).mergedWith(claims))
+                val merged = session.copy(tokens = renewed, profile = (session.profile ?: Profile()).mergedWith(claims))
+                current.copy(sessions = current.sessions + (provider to merged))
             }
         }
         if (!applied) throw signedOut()
-        saved.session()?.let { _state.value = AuthState.SignedIn(it) }
         return renewed.bearer()
     }
 
@@ -585,10 +628,14 @@ class AuthRepositoryImpl internal constructor(
             throw couldNotFinish(provider, e)
         }
         val tokens = accountTokens(provider, response, pending.clientId, pending.tokenEndpoint, pending.revocationEndpoint)
-        return writeLock.withLock {
+        val (saved, replaced) = writeLock.withLock {
             if (record.pending != pending) throw cancelled()
-            publishAccount(saveLocked(AuthRecord(tokens = tokens, profile = TokenClaims.profile(json, response), clients = record.clients)))
+            val replaced = record.sessions[provider]?.tokens
+            val session = StoredSession(tokens = tokens, profile = TokenClaims.profile(json, response))
+            saveLocked(record.signedIn(session).copy(pending = null, device = null)) to replaced
         }
+        revoke(replaced)
+        return accountOf(saved, provider)
     }
 
     private suspend fun dropPending(state: String) = writeLock.withLock {
@@ -613,12 +660,9 @@ class AuthRepositoryImpl internal constructor(
         revocationEndpoint = revocationEndpoint,
     )
 
-    /** Announces the account session [saved] holds. */
-    private fun publishAccount(saved: AuthRecord): Session.Account {
-        val session = saved.session() as Session.Account
-        _state.value = AuthState.SignedIn(session)
-        return session
-    }
+    /** [provider]'s account session in [saved]. */
+    private fun accountOf(saved: AuthRecord, provider: Provider): Session.Account =
+        saved.sessions.getValue(provider).toSession() as Session.Account
 
     private suspend fun clientFor(config: OAuthConfig, metadata: ServerMetadata, renew: Boolean): String {
         val cached = record.clients[config.provider]
@@ -643,28 +687,26 @@ class AuthRepositoryImpl internal constructor(
         }
     }
 
-    /** Drops the OAuth session if it is still the one that failed to refresh. */
+    /** Signs out of [failed]'s provider if that session still holds the tokens that failed to refresh. */
     private suspend fun endSession(failed: StoredTokens, clearClient: Boolean) {
-        var ended = false
+        val provider = failed.provider
         update { current ->
-            if (current.tokens != failed) {
+            if (current.sessions[provider]?.tokens != failed) {
                 current
             } else {
-                ended = true
-                val client = current.clients[failed.provider]
-                val clients = if (clearClient && client?.clientId == failed.clientId) current.clients - failed.provider else current.clients
-                AuthRecord(clients = clients)
+                val client = current.clients[provider]
+                val clients = if (clearClient && client?.clientId == failed.clientId) current.clients - provider else current.clients
+                current.signedOut(provider).copy(clients = clients)
             }
         }
-        if (ended) _state.value = AuthState.SignedOut
     }
 
-    /** Persists `transform(record)` and then publishes it in memory; the save itself is not cancellable. */
+    /** Persists `transform(record)` and then publishes it in memory and in [state]; the save itself is not cancellable. */
     private suspend fun update(transform: (AuthRecord) -> AuthRecord): AuthRecord = writeLock.withLock {
         saveLocked(transform(record))
     }
 
-    /** Called only under [writeLock]. */
+    /** Called only under [writeLock], so [state] follows the saves in their order. */
     private suspend fun saveLocked(next: AuthRecord): AuthRecord {
         if (next != record) {
             try {
@@ -673,6 +715,7 @@ class AuthRepositoryImpl internal constructor(
                 throw SearchException(SearchException.Kind.UNKNOWN, "Couldn't save your sign-in on this device.", e)
             }
             record = next
+            _state.value = next.toState()
         }
         return next
     }
@@ -701,15 +744,22 @@ class AuthRepositoryImpl internal constructor(
         return if (seconds >= (Long.MAX_VALUE - now) / 1_000) Long.MAX_VALUE else now + seconds * 1_000
     }
 
-    private fun AuthRecord.toState(): AuthState = session()?.let { AuthState.SignedIn(it) } ?: AuthState.SignedOut
+    /** The active provider's session and every signed-in provider's, in [Provider] order. */
+    private fun AuthRecord.toState(): AuthState {
+        val all = Provider.entries.mapNotNull { sessions[it]?.toSession() }
+        val active = all.firstOrNull { it.provider == activeProvider() } ?: all.firstOrNull() ?: return AuthState.SignedOut
+        return AuthState.SignedIn(active, all)
+    }
 
-    private fun AuthRecord.session(): Session? = when {
+    private fun StoredSession.toSession(): Session? = when {
         apiKey != null -> Session.ApiKey(apiKey.provider, keyPreview(apiKey.key))
         tokens != null -> (profile ?: Profile()).let {
             Session.Account(tokens.provider, it.displayName, it.email, it.avatarUrl)
         }
         else -> null
     }
+
+    private fun StoredApiKey.credential() = Credential.ApiKey(provider, key)
 
     private fun Profile.mergedWith(newer: Profile) = Profile(
         displayName = newer.displayName ?: displayName,
@@ -720,6 +770,9 @@ class AuthRepositoryImpl internal constructor(
     private fun cancelled() = SearchException(SearchException.Kind.CANCELLED, "Sign-in was cancelled.")
 
     private fun signedOut() = SearchException(SearchException.Kind.UNAUTHORIZED, "You're signed out. Sign in to continue.")
+
+    private fun notSignedIn(provider: Provider) =
+        SearchException(SearchException.Kind.UNAUTHORIZED, "You're not signed in to ${provider.label}.")
 
     private fun sessionExpired(provider: Provider) =
         SearchException(SearchException.Kind.UNAUTHORIZED, "Your ${provider.label} session has expired. Sign in again.")

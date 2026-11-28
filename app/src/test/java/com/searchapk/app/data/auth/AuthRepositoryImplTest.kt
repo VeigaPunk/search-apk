@@ -19,6 +19,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
@@ -27,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockResponse
 import mockwebserver3.MockResponseBody
@@ -88,35 +90,53 @@ class AuthRepositoryImplTest {
         error("unreachable")
     }
 
+    /** The active session's parts, as the tests of one provider at a time see the record. */
+    private val AuthRecord.tokens get() = activeProvider()?.let { sessions[it]?.tokens }
+    private val AuthRecord.apiKey get() = activeProvider()?.let { sessions[it]?.apiKey }
+
     private val exaClient get() = RegisteredClient("mcp_test", "${exa.issuer}/oauth/register")
 
-    private fun signedIn(expiresAt: Long, tokenEndpoint: String = "${exa.issuer}/oauth/token") = AuthRecord(
-        tokens = StoredTokens(
-            provider = Provider.EXA,
-            accessToken = "access-0",
-            refreshToken = "refresh-0",
-            expiresAt = expiresAt,
-            clientId = "mcp_test",
-            tokenEndpoint = tokenEndpoint,
-            revocationEndpoint = "${exa.issuer}/oauth/revoke",
+    private fun signedIn(
+        expiresAt: Long,
+        tokenEndpoint: String = "${exa.issuer}/oauth/token",
+        revocationEndpoint: String = "${exa.issuer}/oauth/revoke",
+    ) = AuthRecord(
+        sessions = mapOf(
+            Provider.EXA to StoredSession(
+                tokens = StoredTokens(
+                    provider = Provider.EXA,
+                    accessToken = "access-0",
+                    refreshToken = "refresh-0",
+                    expiresAt = expiresAt,
+                    clientId = "mcp_test",
+                    tokenEndpoint = tokenEndpoint,
+                    revocationEndpoint = revocationEndpoint,
+                ),
+                profile = Profile("Ada Lovelace", "ada@example.com", null),
+            ),
         ),
-        profile = Profile("Ada Lovelace", "ada@example.com", null),
+        active = Provider.EXA,
         clients = mapOf(Provider.EXA to exaClient),
     )
 
     private val parallelClient get() = RegisteredClient("search-for-android-7", "${parallel.issuer}/getKeys/register")
 
     private fun parallelSignedIn() = AuthRecord(
-        tokens = StoredTokens(
-            provider = Provider.PARALLEL,
-            accessToken = "parallel-key-1",
-            refreshToken = null,
-            expiresAt = Long.MAX_VALUE,
-            clientId = "search-for-android-7",
-            tokenEndpoint = "${parallel.issuer}/getKeys/token",
-            revocationEndpoint = null,
+        sessions = mapOf(
+            Provider.PARALLEL to StoredSession(
+                tokens = StoredTokens(
+                    provider = Provider.PARALLEL,
+                    accessToken = "parallel-key-1",
+                    refreshToken = null,
+                    expiresAt = Long.MAX_VALUE,
+                    clientId = "search-for-android-7",
+                    tokenEndpoint = "${parallel.issuer}/getKeys/token",
+                    revocationEndpoint = null,
+                ),
+                profile = Profile(),
+            ),
         ),
-        profile = Profile(),
+        active = Provider.PARALLEL,
         clients = mapOf(Provider.EXA to exaClient, Provider.PARALLEL to parallelClient),
     )
 
@@ -273,7 +293,7 @@ class AuthRepositoryImplTest {
 
     @Test
     fun signOutSurvivesDelayedExchange() = runTest {
-        val repo = finishDelayedExchange { auth, _ -> auth.signOut() }
+        val repo = finishDelayedExchange { auth, _ -> auth.signOut(Provider.EXA) }
         assertEquals(AuthState.SignedOut, repo.state.value)
     }
 
@@ -661,7 +681,7 @@ class AuthRepositoryImplTest {
         store.record = parallelSignedIn()
         val repo = repo()
 
-        repo.signOut()
+        repo.signOut(Provider.PARALLEL)
 
         assertTrue(parallel.requests.isEmpty())
         assertTrue(exa.requests.isEmpty())
@@ -696,7 +716,7 @@ class AuthRepositoryImplTest {
         val exaAttempt = FakeBrowser()
         async { runCatching { repo.authorize(Provider.EXA, exaAttempt) } }.also { exaAttempt.opened.await() }.cancel()
         repo.authorize(Provider.PARALLEL, FakeBrowser())
-        repo.signOut()
+        repo.signOut(Provider.PARALLEL)
 
         assertEquals(
             mapOf(
@@ -925,7 +945,7 @@ class AuthRepositoryImplTest {
         store.record = signedIn(expiresAt = now + 3_600_000)
         val repo = repo()
 
-        repo.signOut()
+        repo.signOut(Provider.EXA)
         withTimeout(2_000) { while (exa.requestsTo("/oauth/revoke").isEmpty()) delay(5) }
 
         assertEquals(
@@ -947,12 +967,10 @@ class AuthRepositoryImplTest {
                     Thread.sleep(20_000)
                 }
             }).build())
-            store.record = signedIn(expiresAt = now + 3_600_000).let {
-                it.copy(tokens = it.tokens!!.copy(revocationEndpoint = hanging.url("/revoke").toString()))
-            }
+            store.record = signedIn(expiresAt = now + 3_600_000, revocationEndpoint = hanging.url("/revoke").toString())
             val repo = repo()
 
-            val signOut = launch { repo.signOut() }
+            val signOut = launch { repo.signOut(Provider.EXA) }
             signOut.join()
             signOut.cancel()
 
@@ -1026,37 +1044,245 @@ class AuthRepositoryImplTest {
 
         val braveSession = repo.signInWithApiKey(Provider.BRAVE, "BSA-brave-key-0123456789")
         assertEquals(Session.ApiKey(Provider.BRAVE, "••••6789"), braveSession)
-        assertEquals(AuthState.SignedIn(braveSession), repo.state.value)
+        assertEquals(AuthState.SignedIn(braveSession, listOf(parallelSession, braveSession)), repo.state.value)
         assertEquals(Credential.ApiKey(Provider.BRAVE, "BSA-brave-key-0123456789"), repo.credential())
         assertTrue(exa.requests.isEmpty())
     }
 
-    // --- Switching provider --------------------------------------------------------------
+    // --- Several providers ---------------------------------------------------------------
+
+    private val exaKey = "exa-key-0123456789abcdef"
+    private val parallelKey = "parallel-key-0123456789"
+    private val braveKey = "BSA-brave-key-0123456789"
+    private val exaAccount = Session.Account(Provider.EXA, "Ada Lovelace", "ada@example.com", null)
+    private val braveSession = Session.ApiKey(Provider.BRAVE, keyPreview(braveKey))
+
+    private fun keySession(provider: Provider, key: String) = StoredSession(apiKey = StoredApiKey(provider, key))
+
+    private fun signedInTo(active: Session, vararg all: Session) = AuthState.SignedIn(active, all.toList())
+
+    /** The Exa account of [signedIn] and a Brave key, with [active] the active one. */
+    private fun exaAccountAndBraveKey(active: Provider, exaExpiresAt: Long = now + 3_600_000) =
+        signedIn(exaExpiresAt).let { it.copy(sessions = it.sessions + (Provider.BRAVE to keySession(Provider.BRAVE, braveKey)), active = active) }
+
+    /** Waits in real time for the revocation request that sign-in or sign-out sends in the background. */
+    private suspend fun revocation(): Map<String, String> = withContext(Dispatchers.IO) {
+        withTimeout(5_000) { while (exa.requestsTo("/oauth/revoke").isEmpty()) delay(5) }
+        exa.requestsTo("/oauth/revoke").single().form()
+    }
 
     @Test
-    fun signingInWithAnotherProviderReplacesTheSession() = runTest {
+    fun signingInToAnotherProviderKeepsTheOthersSignedIn() = runTest {
         store.record = signedIn(expiresAt = now + 3_600_000)
         val repo = repo()
 
-        // Exa account -> Brave key.
-        val brave = repo.signInWithApiKey(Provider.BRAVE, "BSA-brave-key-0123456789")
-        assertEquals(AuthState.SignedIn(brave), repo.state.value)
-        assertEquals(Credential.ApiKey(Provider.BRAVE, "BSA-brave-key-0123456789"), repo.credential())
-        assertNull(store.record.tokens)
-        assertNull(store.record.profile)
-        assertEquals(mapOf(Provider.EXA to exaClient), store.record.clients)
+        // Exa account, then a Brave key.
+        val brave = repo.signInWithApiKey(Provider.BRAVE, braveKey)
+        assertEquals(signedInTo(brave, exaAccount, brave), repo.state.value)
+        assertEquals(Credential.ApiKey(Provider.BRAVE, braveKey), repo.credential())
+        assertEquals(Credential.Bearer(Provider.EXA, "access-0"), repo.credential(Provider.EXA))
 
-        // Brave key -> Parallel account.
+        // Then a Parallel account through the device flow.
         devicePolls({ approvedAnswer() })
         val parallelSession = repo.authorize(Provider.PARALLEL, FakeBrowser())
-        assertEquals(AuthState.SignedIn(parallelSession), repo.state.value)
+        assertEquals(signedInTo(parallelSession, exaAccount, parallelSession, brave), repo.state.value)
         assertEquals(Credential.Bearer(Provider.PARALLEL, "parallel-key-1"), repo.credential())
-        assertNull(store.record.apiKey)
-
-        // Parallel account -> Exa key.
-        repo.signInWithApiKey(Provider.EXA, "exa-key-0123456789abcdef")
-        assertEquals(Credential.ApiKey(Provider.EXA, "exa-key-0123456789abcdef"), repo.credential())
-        assertNull(store.record.tokens)
+        assertEquals(Credential.ApiKey(Provider.BRAVE, braveKey), repo.credential(Provider.BRAVE))
+        assertEquals(Credential.Bearer(Provider.EXA, "access-0"), repo.credential(Provider.EXA))
+        assertEquals(Provider.PARALLEL, store.record.active)
         assertEquals(setOf(Provider.EXA, Provider.PARALLEL), store.record.clients.keys)
+    }
+
+    @Test
+    fun anAccountSignInByRedirectAddsToTheOthers() = runTest {
+        store.record = AuthRecord(sessions = mapOf(Provider.BRAVE to keySession(Provider.BRAVE, braveKey)), active = Provider.BRAVE)
+        val repo = repo()
+        val browser = FakeBrowser()
+
+        val signIn = async { repo.authorize(Provider.EXA, browser) }
+        val state = browser.opened.await().toHttpUrl().queryParameter("state")
+        repo.handleRedirect(redirect("code=code-1&state=$state"))
+        val exaSession = signIn.await()
+
+        assertEquals(signedInTo(exaSession, exaSession, braveSession), repo.state.value)
+        assertEquals(Credential.Bearer(Provider.EXA, "access-1"), repo.credential())
+        assertEquals(Credential.ApiKey(Provider.BRAVE, braveKey), repo.credential(Provider.BRAVE))
+    }
+
+    @Test
+    fun aRefusalAfterProcessDeathShowsWhileAnotherProviderIsSignedIn() = runTest {
+        store.record = AuthRecord(sessions = mapOf(Provider.BRAVE to keySession(Provider.BRAVE, braveKey)), active = Provider.BRAVE)
+        val (restarted, state) = restartDuringSignIn()
+        restarted.handleRedirect(redirect("error=access_denied&state=$state"))
+        val failed = restarted.redirectState.first { it is RedirectState.Failed }
+
+        assertEquals(RedirectState.Failed("Access to your Exa account wasn't granted.", Provider.EXA), failed)
+        assertEquals(AuthState.SignedIn(braveSession), restarted.state.value)
+    }
+
+    @Test
+    fun signingInAgainReplacesOnlyThatProvidersSession() = runTest {
+        store.record = exaAccountAndBraveKey(active = Provider.BRAVE)
+        val repo = repo()
+
+        val exaKeySession = repo.signInWithApiKey(Provider.EXA, exaKey)
+
+        assertEquals(signedInTo(exaKeySession, exaKeySession, braveSession), repo.state.value)
+        assertEquals(Credential.ApiKey(Provider.EXA, exaKey), repo.credential())
+        assertEquals(Credential.ApiKey(Provider.BRAVE, braveKey), repo.credential(Provider.BRAVE))
+        assertEquals(
+            mapOf(Provider.EXA to keySession(Provider.EXA, exaKey), Provider.BRAVE to keySession(Provider.BRAVE, braveKey)),
+            store.record.sessions,
+        )
+        // The replaced account's refresh token is revoked, as on sign-out.
+        assertEquals(mapOf("token" to "refresh-0", "token_type_hint" to "refresh_token", "client_id" to "mcp_test"), revocation())
+    }
+
+    @Test
+    fun switchingChangesTheActiveProviderAndKeepsTheOthersUsable() = runTest {
+        val repo = repo()
+        val exaSession = repo.signInWithApiKey(Provider.EXA, exaKey)
+        val parallelSession = repo.signInWithApiKey(Provider.PARALLEL, parallelKey)
+        assertEquals(signedInTo(parallelSession, exaSession, parallelSession), repo.state.value)
+        repo.signInWithApiKey(Provider.BRAVE, braveKey)
+        assertEquals(signedInTo(braveSession, exaSession, parallelSession, braveSession), repo.state.value)
+        assertEquals(Credential.ApiKey(Provider.BRAVE, braveKey), repo.credential())
+
+        repo.switchTo(Provider.EXA)
+
+        assertEquals(signedInTo(exaSession, exaSession, parallelSession, braveSession), repo.state.value)
+        assertEquals(Credential.ApiKey(Provider.EXA, exaKey), repo.credential())
+        // Requests that started with another provider keep getting its credential.
+        assertEquals(Credential.ApiKey(Provider.PARALLEL, parallelKey), repo.credential(Provider.PARALLEL))
+        assertEquals(Credential.ApiKey(Provider.BRAVE, braveKey), repo.credential(Provider.BRAVE))
+        assertEquals(Credential.ApiKey(Provider.BRAVE, braveKey), repo.credential(rejected = Credential.ApiKey(Provider.BRAVE, braveKey)))
+        assertEquals(Provider.EXA, store.record.active)
+    }
+
+    @Test
+    fun switchingToAProviderNotSignedInIsRefused() = runTest {
+        val repo = repo()
+        val exaSession = repo.signInWithApiKey(Provider.EXA, exaKey)
+
+        assertEquals(SearchException.Kind.UNAUTHORIZED, failure { repo.switchTo(Provider.BRAVE) }.kind)
+
+        assertEquals(AuthState.SignedIn(exaSession), repo.state.value)
+        assertEquals(Provider.EXA, store.record.active)
+        assertEquals(SearchException.Kind.UNAUTHORIZED, failure { repo.credential(Provider.BRAVE) }.kind)
+    }
+
+    @Test
+    fun signingOutOfTheActiveProviderMakesTheFirstOneLeftActive() = runTest {
+        val repo = repo()
+        val exaSession = repo.signInWithApiKey(Provider.EXA, exaKey)
+        repo.signInWithApiKey(Provider.BRAVE, braveKey)
+        repo.signInWithApiKey(Provider.PARALLEL, parallelKey)
+
+        repo.signOut(Provider.PARALLEL)
+
+        // Exa comes first in Provider order, though Brave was signed in more recently.
+        assertEquals(signedInTo(exaSession, exaSession, braveSession), repo.state.value)
+        assertEquals(Credential.ApiKey(Provider.EXA, exaKey), repo.credential())
+        assertEquals(SearchException.Kind.UNAUTHORIZED, failure { repo.credential(Provider.PARALLEL) }.kind)
+    }
+
+    @Test
+    fun signingOutOfAnInactiveProviderKeepsTheActiveOneUntilTheLastIsGone() = runTest {
+        val repo = repo()
+        val exaSession = repo.signInWithApiKey(Provider.EXA, exaKey)
+        repo.signInWithApiKey(Provider.PARALLEL, parallelKey)
+        repo.signInWithApiKey(Provider.BRAVE, braveKey)
+
+        repo.signOut(Provider.PARALLEL)
+        assertEquals(signedInTo(braveSession, exaSession, braveSession), repo.state.value)
+        assertEquals(Credential.ApiKey(Provider.BRAVE, braveKey), repo.credential())
+
+        repo.signOut(Provider.BRAVE)
+        assertEquals(AuthState.SignedIn(exaSession), repo.state.value)
+
+        repo.signOut(Provider.EXA)
+        assertEquals(AuthState.SignedOut, repo.state.value)
+        assertEquals(SearchException.Kind.UNAUTHORIZED, failure { repo.credential() }.kind)
+        assertEquals(AuthRecord(), store.record)
+    }
+
+    @Test
+    fun aFailedRefreshOfAnInactiveProviderSignsOutOnlyThatOne() = runTest {
+        store.record = exaAccountAndBraveKey(active = Provider.BRAVE, exaExpiresAt = now - 1)
+        exa.token = { oauthError("invalid_grant", "Invalid refresh token") }
+        val repo = repo()
+
+        val e = failure { repo.credential(Provider.EXA) }
+
+        assertEquals("Your Exa session has expired. Sign in again.", e.message)
+        assertEquals(AuthState.SignedIn(braveSession), repo.state.value)
+        assertEquals(Credential.ApiKey(Provider.BRAVE, braveKey), repo.credential())
+        assertEquals(setOf(Provider.BRAVE), store.record.sessions.keys)
+        assertEquals(mapOf(Provider.EXA to exaClient), store.record.clients)
+    }
+
+    @Test
+    fun aFailedRefreshOfTheActiveProviderMakesTheNextOneActive() = runTest {
+        store.record = exaAccountAndBraveKey(active = Provider.EXA, exaExpiresAt = now - 1)
+            .let { it.copy(clients = it.clients + (Provider.PARALLEL to parallelClient)) }
+        exa.token = { oauthError("invalid_client", "Unknown client", status = 401) }
+        val repo = repo()
+
+        assertEquals(SearchException.Kind.UNAUTHORIZED, failure { repo.credential() }.kind)
+
+        assertEquals(AuthState.SignedIn(braveSession), repo.state.value)
+        assertEquals(Credential.ApiKey(Provider.BRAVE, braveKey), repo.credential())
+        // An unknown client is forgotten for its own provider only.
+        assertEquals(mapOf(Provider.PARALLEL to parallelClient), store.record.clients)
+    }
+
+    @Test
+    fun twoProvidersRefreshAtTheSameTimeEachOnlyOnce() = runTest {
+        val bothAsked = CountDownLatch(2)
+        exa.token = { request ->
+            bothAsked.countDown()
+            // Each refresh waits for the other's request, so both finish only if they run at once.
+            check(bothAsked.await(5, TimeUnit.SECONDS))
+            val renewed = if (request.form()["client_id"] == "mcp_test") "exa-access-1" else "parallel-access-1"
+            jsonResponse(200, tokenJson(renewed, "$renewed-refresh"))
+        }
+        // Parallel issues no refresh token today; here it stands in for any second provider that does.
+        val parallelTokens = StoredTokens(
+            provider = Provider.PARALLEL,
+            accessToken = "parallel-access-0",
+            refreshToken = "parallel-refresh-0",
+            expiresAt = now - 1,
+            clientId = "search-for-android-7",
+            tokenEndpoint = "${exa.issuer}/oauth/token",
+            revocationEndpoint = null,
+        )
+        store.record = signedIn(expiresAt = now - 1)
+            .let { it.copy(sessions = it.sessions + (Provider.PARALLEL to StoredSession(tokens = parallelTokens, profile = Profile()))) }
+        val repo = repo()
+
+        val results = (List(3) { async { repo.credential(Provider.EXA) } } + List(3) { async { repo.credential(Provider.PARALLEL) } }).awaitAll()
+
+        assertEquals(
+            List(3) { Credential.Bearer(Provider.EXA, "exa-access-1") } + List(3) { Credential.Bearer(Provider.PARALLEL, "parallel-access-1") },
+            results,
+        )
+        assertEquals(2, exa.requestsTo("/oauth/token").size)
+    }
+
+    @Test
+    fun everySessionAndTheActiveOneAreRestoredAfterARestart() = runTest {
+        val before = repo()
+        val exaSession = before.signInWithApiKey(Provider.EXA, exaKey)
+        before.signInWithApiKey(Provider.BRAVE, braveKey)
+        before.switchTo(Provider.EXA)
+        scopes.forEach { it.cancel() }
+
+        // Through the stored JSON, as after a process restart.
+        val stored = testJson.encodeToString(AuthRecordSerializer, store.record)
+        val restarted = repo(InMemoryAuthStore(testJson.decodeFromString(AuthRecordSerializer, stored)))
+
+        assertEquals(signedInTo(exaSession, exaSession, braveSession), restarted.state.value)
+        assertEquals(Credential.ApiKey(Provider.EXA, exaKey), restarted.credential())
+        assertEquals(Credential.ApiKey(Provider.BRAVE, braveKey), restarted.credential(Provider.BRAVE))
     }
 }
