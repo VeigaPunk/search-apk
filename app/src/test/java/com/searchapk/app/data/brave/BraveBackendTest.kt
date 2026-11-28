@@ -461,6 +461,55 @@ class BraveBackendTest {
     }
 
     @Test
+    fun digestSendsAQuestionEndingInAnEmojiWhole() = runTest {
+        // One word of 400 characters; the last is outside the Basic Multilingual Plane (two UTF-16 units).
+        val question = "a".repeat(399) + "😀"
+
+        val (first, _) = digest(askRequest(query = question))
+        val (followUp, _) = digest(askRequest(query = question, history = listOf(turn(1, "Earlier question?", "answer"))))
+
+        assertEquals(question, first)
+        // The new question fills the limit on its own, so the earlier one does not fit.
+        assertEquals(question, followUp)
+    }
+
+    @Test
+    fun digestCountsAnEmojiAtTheLimitAsOneCharacter() = runTest {
+        val upToTheEmoji = "a".repeat(399) + "😀"
+
+        val (cut, _) = digest(askRequest(query = upToTheEmoji + "bcd"))
+
+        assertEquals("a longer question is cut after the emoji, not inside it", upToTheEmoji, cut)
+
+        // 7 + 1 + 392 characters are Brave's 400 exactly, although 401 UTF-16 units.
+        val question = "a".repeat(391) + "😀"
+
+        val (withEarlier, _) = digest(askRequest(query = question, history = listOf(turn(1, "earlier", "answer"))))
+
+        assertEquals("earlier $question", withEarlier)
+    }
+
+    @Test
+    fun digestCutsCjkTextWithoutSpacesByCharacter() = runTest {
+        // 450 characters without a space: one word, cut at 400 characters. 𠮷 takes two UTF-16 units.
+        val unspaced = "東京𠮷野家".repeat(90)
+
+        val (cut, _) = digest(askRequest(query = unspaced))
+
+        assertEquals("東京𠮷野家".repeat(80), cut)
+    }
+
+    @Test
+    fun digestSplitsWordsOnIdeographicSpaces() = runTest {
+        // 60 words separated by ideographic spaces (U+3000): the first 50 are sent.
+        val spaced = (1..60).joinToString("\u3000") { "質問$it" }
+
+        val (words, _) = digest(askRequest(query = spaced))
+
+        assertEquals((1..50).joinToString(" ") { "質問$it" }, words)
+    }
+
+    @Test
     fun digestTurnsAPagesFootnoteIntoTextInsteadOfACitation() = runTest {
         val (_, text) = digest(
             askRequest(),

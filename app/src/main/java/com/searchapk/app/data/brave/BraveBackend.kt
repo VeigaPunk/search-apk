@@ -554,7 +554,7 @@ class BraveBackend(
         }
     }
 
-    private fun searchQuery(query: String): String = queryWords(query).joinToString(" ").take(MAX_SEARCH_QUERY_LENGTH)
+    private fun searchQuery(query: String): String = queryWords(query).joinToString(" ").takeCodePoints(MAX_SEARCH_QUERY_LENGTH)
 
     /**
      * `q` of the web-search fallback. A first question is sent as [searchQuery] makes it. A follow-up
@@ -566,7 +566,7 @@ class BraveBackend(
     private fun fallbackQuery(request: AskRequest): String {
         val question = searchQuery(request.query)
         var words = queryWords(question).size
-        var length = question.length
+        var length = question.codePointLength()
         val earlier = ArrayDeque<String>()
         for (turn in request.history.takeLast(MAX_HISTORY_TURNS).asReversed()) {
             val previous = searchQuery(turn.query)
@@ -576,16 +576,17 @@ class BraveBackend(
                 continue
             }
             val previousWords = queryWords(previous).size
-            if (words + previousWords > MAX_QUERY_WORDS || length + 1 + previous.length > MAX_SEARCH_QUERY_LENGTH) break
+            if (words + previousWords > MAX_QUERY_WORDS || length + 1 + previous.codePointLength() > MAX_SEARCH_QUERY_LENGTH) break
             earlier.addFirst(previous)
             words += previousWords
-            length += 1 + previous.length
+            length += 1 + previous.codePointLength()
         }
         return (earlier + question).filter { it.isNotEmpty() }.joinToString(" ")
     }
 
+    /** Words split on any Unicode white space (an ideographic space too), at most [MAX_QUERY_WORDS]. */
     private fun queryWords(text: String): List<String> =
-        text.trim().split(WHITESPACE).filter { it.isNotEmpty() }.take(MAX_QUERY_WORDS)
+        text.trim().split(QUERY_SPACE).filter { it.isNotEmpty() }.take(MAX_QUERY_WORDS)
 
     private fun topicQuery(topic: DiscoverTopic): String = when (topic) {
         DiscoverTopic.TOP -> "world news"
@@ -686,6 +687,7 @@ class BraveBackend(
         const val FALLBACK_RESULTS = 10
         const val NEWS_RESULTS = 20
         const val FRESHNESS_DAYS = 3L
+        /** In characters (code points), so an emoji or a rare ideograph counts once and is never cut in half. */
         const val MAX_SEARCH_QUERY_LENGTH = 400
         const val MAX_QUERY_WORDS = 50
         const val MAX_SNIPPET = 300
@@ -750,6 +752,15 @@ private fun looksLikeWords(stem: String): Boolean {
 private val TITLE_EXTENSION = Regex("(?i)\\.(html?|php|aspx?|shtml)$")
 private val HTML_TAG = Regex("<[^>]+>")
 private val WHITESPACE = Regex("\\s+")
+
+/** Unicode white space: on the JVM `\s` alone matches only ASCII spaces. */
+private val QUERY_SPACE = Regex("[\\s\\p{Z}\\u0085]+")
+
+private fun String.codePointLength(): Int = codePointCount(0, length)
+
+/** At most the first [count] code points; [String.take] counts UTF-16 units and can split a surrogate pair. */
+private fun String.takeCodePoints(count: Int): String =
+    substring(0, offsetByCodePoints(0, minOf(count, codePointLength())))
 
 /** An asterisk that is not surrounded by spaces, so Markdown could read it as emphasis. */
 private val EMPHASIS_ASTERISK = Regex("""(?<!\s)\*|\*(?!\s)""")
