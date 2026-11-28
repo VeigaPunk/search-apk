@@ -1,0 +1,136 @@
+# Architecture and design
+
+This describes the source layout, navigation, provider routing, local persistence and
+visual design for contributors and code-reading agents; user instructions are in the
+[README](../README.md).
+
+## Source layout
+
+```
+app/src/main/java/com/searchapk/app/
+  SearchApp.kt, MainActivity.kt, AppContainer.kt   app entry, manual DI
+  core/Models.kt, core/Contracts.kt             Provider, Session, Credential,
+                                                AuthRepository, SearchBackend, SearchException
+  ui/theme/                                     AppTheme, AppTheme.colors, JetBrains Mono typography
+  ui/components/                                AppWordmark, AppMark, ProviderMark, AskBar,
+                                                Favicon, ErrorNotice, Skeleton
+  ui/nav/                                       AppNavHost (auth gating, tabs, routes), LocalAppContainer
+  data/RoutingBackend.kt                        routes a call to its turn's or active provider
+  data/ProviderHistory.kt                       filters answers out of cross-provider history
+  data/AnswerLanguage.kt, data/PublishedInstant.kt   answer-language rule, publication-date parsing
+  data/exa/api/                                 Exa API key: ApiExaBackend (api.exa.ai)
+  data/exa/mcp/                                 Exa account: McpExaBackend (mcp.exa.ai)
+  data/parallel/                                Parallel: ParallelBackend, ParallelCitations
+  data/brave/                                   Brave Search: BraveBackend, AnswerStreamParser
+  data/auth/, data/settings/,
+  ui/auth/, ui/settings/                        OAuth + API key sign-in, settings
+  data/threads/, ui/thread/                     thread storage, answer engine, thread screen
+  ui/home/, ui/discover/, ui/library/           Home, Discover, Library tabs
+app/src/test/java/com/searchapk/app/               unit tests, same sub-paths as main
+app/src/{debug,release,fixture}/                  per-build-type BuildHooks; the fixture manifest
+tools/fixture-server/                             the Bun fixture server
+fastlane/metadata/android/                        store listing and per-version changelogs
+docs/                                           maintainer reference and screenshots
+```
+
+`SearchBackend` is the single data-layer interface; every backend failure is a
+`SearchException` with a user-presentable message. `RoutingBackend` sends a question to
+the provider recorded on its `Turn` (the active provider when its request was created).
+Discover uses the active provider. Exa chooses `ApiExaBackend` for an API key and
+`McpExaBackend` for an OAuth bearer token; the other providers have one backend each.
+Switching the active provider affects the next question and Discover; an answer already
+running uses the credential for the provider recorded on its request and keeps that
+provider.
+
+## Sign-ins
+
+`AuthRecord` stores a map of provider to `StoredSession` (one session per provider, an
+API key or OAuth tokens), the active provider, dynamically registered OAuth clients,
+and at most one pending authorisation. Signing in replaces only that provider's session
+and makes it active; other sessions remain. `AuthRecordSerializer` migrates the single
+top-level session persisted by 0.4.0 and older into the map and makes it active.
+Registered clients survive sign-out so each install registers once per provider.
+
+`KeystoreAuthStore` encrypts the entire record with AES-256-GCM using an Android
+Keystore key and writes it atomically in `noBackupFilesDir`. The record is neither
+readable by other apps nor included in backups. `AuthRepository.credential(provider)`
+resolves a credential for a request's provider whether it is active or not; Exa tokens
+refresh as needed. Refresh attempts are serialised per provider, with independent
+refreshes across providers. A failed token refresh signs out that provider only.
+
+`AuthState.SignedIn` contains the list of sessions in `Provider` order plus the active
+session. Home's provider pill opens a `Search with` sheet listing all providers;
+Settings exposes the same list and per-provider sign-out. Signing out of the active
+provider activates the first remaining signed-in provider in `Provider` order. Signing
+out of the last session returns to `SignedOut`. Exa revocation is best-effort;
+Parallel's token is an API key without refresh or revocation, so deleting it from the
+device does not invalidate it at Parallel.
+
+## Navigation
+
+`AuthState.Loading` shows the splash, `SignedOut` shows the sign-in screen, and
+`SignedIn` shows the bottom-bar shell (Home / Discover / Library) with `thread/{id}`,
+`settings` and `add-provider/{provider}` pushed over it without the bottom bar.
+`AppNavHost`'s routes are `tabs`, `home`, `discover`, `library`, `settings`,
+`thread/{id}` and `add-provider/{provider}`. An add-provider screen returns to the
+previous route both when sign-in succeeds and when the user leaves it.
+
+`AppContainer` builds one dependency graph per process. `ThreadEngineImpl` runs answers
+in application scope so navigation does not interrupt streaming. A new thread or
+follow-up captures the active provider once; Retry captures the provider active at
+retry time.
+
+## Thread storage and history
+
+All threads are held in memory as a `StateFlow` and mirrored to
+`filesDir/threads.json`. Writes are coalesced, fsynced to a temporary file and renamed
+atomically. A turn still marked `STREAMING` when the process died is reloaded as
+`STOPPED`; a malformed file is quarantined rather than overwritten, and a failed write
+is retried with delay.
+
+Each `Turn` records its `provider`; `null` denotes a thread saved before 0.5.0 and is
+treated as an unknown provider, never as the active one. `AskRequest.historyFor`
+preserves questions for every earlier turn, but an answer, its sources and generated
+follow-up questions are forwarded only to the provider that produced them. A thread
+can thus switch provider without sending one provider's output to another. The UI
+shows a notice before such a follow-up is sent and labels each answer with its
+provider and mode.
+
+`AppSettings.unsavedProviders` defaults to Brave Search because its standard API terms
+allow only transient storage unless the key's plan grants storage rights. Exa and
+Parallel save by default. `AppSettings.savesHistory(null)` is true, preserving legacy
+threads. When saving is off for a provider its answers remain in memory until the app
+closes but are not included in disk snapshots or exports; a thread with no kept turns
+is marked `Not saved` in Library. Changing the setting rewrites the store: turning it
+off removes that provider's stored turns, and turning it on stores its in-memory
+turns from then on. `ThreadRepositoryImpl` waits for settings to load before writing,
+so the defaults cannot accidentally discard saved history.
+
+`exportedThread` filters a thread to kept turns before Markdown, PDF or plain text
+export. `Share thread` applies the same retention filter. Each exported answer ends
+with `Turn.answerCredit`, naming AI generation and the provider when known.
+
+## Design
+
+The palette is a near-black dark theme and off-white light theme, hairline borders,
+large radii, one accent colour (blue `#1F40ED`, lifted to `#91A4FF` in dark, with
+near-black text on it for 4.5:1 contrast), and a large query-as-title type scale.
+Screens read extra tokens from `AppTheme.colors` instead of hard-coding colours, and
+`Theme.kt` maps the tokens to Material 3 component roles.
+
+Typeface: [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), using the
+no-ligature build (JetBrains Mono NL) as patched by Nerd Fonts (Mono, 3.5.1; no icon
+glyphs are kept) in four static weights (400/500/600/700). The bundled
+TTFs retain Latin, Greek, Cyrillic, punctuation, arrows, maths, box-drawing and
+currency glyphs. Licence: SIL Open Font License 1.1, shipped in
+`app/src/main/assets/licenses/JetBrainsMono-OFL.txt`.
+
+The launcher icon is an original lens mark (a ring with a short handle, round-capped
+strokes) on the accent blue; it does not reuse Exa's, Parallel's or Brave's logo
+artwork. `ui/components/AppWordmark.kt` pairs the same lens mark with "search" in
+lowercase JetBrains Mono, and provider tiles use plain letter monograms rather than
+provider logos. The launcher, monochrome and splash drawables under
+`app/src/main/res/drawable/` share the mark's geometry.
+
+See [PROVIDERS.md](PROVIDERS.md) for the backends' request-level contracts and
+[FIXTURE.md](FIXTURE.md) for the provider fixture.

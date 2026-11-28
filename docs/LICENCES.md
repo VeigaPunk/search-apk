@@ -1,0 +1,44 @@
+# Third-party licence notices
+
+This lists the notices bundled in the APK for users and distributors, and the assets
+maintainers must preserve when dependencies change.
+
+The app's own code is released under the [MIT License](../LICENSE); the APK carries
+the same text (`search-apk-MIT.txt`).
+
+The APK also bundles third-party work under its own terms. The texts are shown in the
+app under **Settings → Open-source licences** and kept in
+`app/src/main/assets/licenses/`:
+
+- JetBrains Mono, patched by Nerd Fonts: SIL Open Font License 1.1
+  (`JetBrainsMono-OFL.txt`).
+- The Kotlin standard library, kotlinx.coroutines, kotlinx.serialization,
+  kotlinx-collections-immutable, AndroidX and Jetpack Compose, OkHttp, Okio, Coil,
+  Accompanist Drawable Painter, multiplatform-markdown-renderer and JetBrains
+  Markdown: Apache License 2.0 (`Apache-2.0.txt`), with the NOTICE attributions of
+  Kotlin, kotlinx.coroutines and kotlinx.serialization (`Apache-2.0-NOTICE.txt`).
+- The Protocol Buffers runtime inside AndroidX DataStore: BSD 3-Clause License,
+  Copyright 2008 Google Inc. (`protobuf-BSD-3-Clause.txt`).
+- The `kotlin.time` code of the Kotlin standard library, based on ThreeTen: BSD
+  3-Clause License, Copyright (c) 2007-present, Stephen Colebourne & Michael
+  Nascimento Santos (`ThreeTen-BSD-3-Clause.txt`).
+- The Public Suffix List that OkHttp bundles: Mozilla Public License 2.0
+  (`PublicSuffixList-MPL-2.0.txt`). Its source is
+  [`public_suffix_list.dat` at commit bf32ba1](https://github.com/publicsuffix/list/blob/bf32ba1ae6228a185ebf297d636f1c6541149c45/public_suffix_list.dat).
+- The Unicode IDNA Mapping Table 15.1.0 that OkHttp compiles in: Unicode License v3
+  (`IDNA-Unicode-3.0.txt`); its source is
+  [Unicode's IDNA data](https://www.unicode.org/Public/idna/15.1.0/IdnaMappingTable.txt)
+  and its terms are the [Unicode licence](https://www.unicode.org/license.txt).
+
+The in-app licence sheet presents eight entries, in this order:
+
+| Title | Summary | Asset |
+| --- | --- | --- |
+| Search | This app · MIT License | `search-apk-MIT.txt` |
+| JetBrains Mono | Patched by Nerd Fonts · SIL Open Font License 1.1 | `JetBrainsMono-OFL.txt` |
+| Libraries | The Apache-licensed libraries listed above · Apache License 2.0 | `Apache-2.0.txt` |
+| Apache NOTICE files | Kotlin · kotlinx.coroutines · kotlinx.serialization | `Apache-2.0-NOTICE.txt` |
+| Protocol Buffers | Bundled in AndroidX DataStore · BSD 3-Clause License | `protobuf-BSD-3-Clause.txt` |
+| ThreeTen | `kotlin.time` in the Kotlin standard library · BSD 3-Clause License | `ThreeTen-BSD-3-Clause.txt` |
+| Public Suffix List | Bundled in OkHttp · Mozilla Public License 2.0 | `PublicSuffixList-MPL-2.0.txt` |
+| Unicode IDNA Mapping Table | Compiled into OkHttp · Unicode License v3 | `IDNA-Unicode-3.0.txt` |
