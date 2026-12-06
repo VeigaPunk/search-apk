@@ -6,6 +6,19 @@ questions and getting cited answers from live web results. You bring your own ac
 or API key, follow up in the same thread, browse Discover, and choose what is kept or
 exported. The Android package is `com.searchapk.app`; its launcher label is **Search**.
 
+Answers come **in the language of the question**. The app works that language out on
+the device before it asks (Google's ML Kit language identification, bundled and
+offline, no Google Play services needed): from the question itself when it is a clear
+sentence, otherwise from the thread's earlier questions, otherwise from the device
+language. Every provider is told that language by name, whatever the language of the
+sources, the earlier turns or the app's own English prompt; a language the question
+explicitly asks for still wins. An answer that clearly comes back in another language
+is discarded before any of it is shown and asked for once more, with a progress line
+that says so; follow-up questions in another language are left out. A question that
+names a language ("answer in Spanish", a translation) is not checked, and neither is
+the second attempt. ML Kit is a non-open-source Google dependency: see
+[the licence notices](docs/LICENCES.md) for its terms, size and the permission it adds.
+
 <p>
   <img src="docs/screenshots/sign-in-parallel.png" alt="Sign-in screen with the provider picker" width="19%">
   <img src="docs/screenshots/thread-parallel.png" alt="An answer with numbered citations and sources" width="19%">
@@ -42,7 +55,7 @@ the device. Provider use and any charges are governed by your account or plan.
 2. **Ask.** Type a question on Home. **Fast** gives quick answers, **Search** a
    balanced sourced answer, **Pro** more sources and reasoning, and **Research** an
    in-depth report. **Focus** steers sources towards Web, Academic, News, Social or
-   Code. Answers are requested in the language of your latest question.
+   Code. Answers are written in the language of your question.
 3. **Follow up.** Ask again inside a thread and choose a suggested question when one
    is available. Stop keeps any partial text and offers Retry; Copy, Share and Rewrite
    sit under a finished answer. Each answer names its provider and mode.
@@ -138,6 +151,11 @@ structure and design are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - Streamed Brave Answers and all authenticated Exa and Parallel requests have only
   run against the fixture server. TalkBack and a physical phone were not checked. See
   [the verification record](docs/VERIFICATION.md) for what was run.
+- The answer-language check and every provider's new language wording were only
+  observed against the fixture server, never against a live provider: no live answer
+  has yet been seen to comply. A re-ask after a wrong-language answer repeats the
+  provider's work and so doubles the wait, which is minutes in Research mode, and
+  only the start of an answer (its first 120 prose letters) is checked.
 - A thread whose first answer is not kept but which holds a later kept answer is
   still stored with its title, which is your first question.
 

@@ -188,4 +188,7 @@ Research questions first stream `<queries>`, `<analyzing>`, `<thinking>` and
 `<progress>` stages, then the answer, then a `<blindspots>` tag. Web and news
 searches honour `fixture:429` and `fixture:402` in `q`.
 
-The server logs one line per request, including the JSON-RPC method or tool call.
+The server logs one line per request, including the JSON-RPC method or tool call. A
+Brave Answers request's label also names the `language` field it carried
+(`brave-answer:<scenario>:<mode>:language=pt`), and a question that asks for a
+`search_lang` outside Brave's enum is refused with its 422, as the schema says.

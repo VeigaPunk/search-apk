@@ -91,6 +91,41 @@ combination is not covered by that public documentation:
 [OAuth provider](https://docs.parallel.ai/integrations/oauth-provider) and
 [Account API](https://docs.parallel.ai/integrations/account-api).
 
+## Answer language
+
+A question's answer language is fixed once per ask, before any backend is called:
+`data/language/AnswerLanguageResolver` reads the question with Google's ML Kit language
+identification (on device, bundled model, no Google Play services or network), and
+falls back to the thread's earlier questions and then the device language when the
+question is too short or ambiguous to tell. The result travels on `AskRequest.language`
+so every backend names the same language in its prompt.
+
+Each backend states the language first and last, where its request layout allows it,
+and the wording yields to a question that names a language explicitly:
+
+- Exa API: `systemPrompt` opens and closes with the language; the `query`, which Exa
+  also searches with, carries no language text. The related-questions call gets its own
+  `systemPrompt` and schema descriptions naming the language.
+- Parallel: `instructions` opens and closes with the language, a reminder closes the
+  last `input` message, and the related-questions call has its own `instructions` and
+  schema descriptions.
+- Exa MCP: with `systemPrompt` the Agent prompt opens and closes with the language;
+  without it the query opens with the full rule and closes with the reminder. The
+  follow-up `web_search_exa` query sends the latest question alone and the `objective`
+  prefers pages in the language; the answer schema describes the language too.
+- Brave: the chat message opens with a lead line (second attempt only) and closes with
+  a short reminder; a `language` field is sent when Brave lists the code and the
+  question names no language, falling back to one retry without the field on a 422.
+  The web-search fallback adds `search_lang`, and the Knowledge-gaps heading and the
+  plan-fallback sentences are translated for the languages the app ships.
+
+`LanguageGuardBackend` wraps the routing backend: it holds an answer's first 120 prose
+letters, and when they are clearly in a language outside the accepted set (the target,
+the device languages and the question's plausible ones) it discards the answer, shows
+a progress line and asks once more with `languageRetry`. Follow-up questions in a
+wrong language are dropped; text the app composed itself (`appWritten`) is never
+checked because asking again would not change it.
+
 ## Exa API-key backend
 
 All requests use `x-api-key` at `https://api.exa.ai`:
@@ -102,8 +137,10 @@ All requests use `x-api-key` at `https://api.exa.ai`:
 - `POST /search` with `category: "news"`, `numResults: 20` and
   `startPublishedDate` three 24-hour days before the current instant for Discover.
 
-A follow-up composes the later question and filtered thread history into one query;
-see [History across providers](#history-across-providers). In-stream `ERROR` chunks and
+A follow-up's query opens with the latest question and replays at most three earlier
+turns after it with an explanatory header, so the retrieval side sees the question's
+own words first; see [History across providers](#history-across-providers). In-stream
+`ERROR` chunks and
 HTTP errors map 401 to invalid credentials, 402 to depleted credits, 429 to rate
 limiting and 5xx to server failure. Other error text is capped before display.
 
@@ -121,8 +158,10 @@ remain prompt-only. `web_search_call.search` actions become progress lines and
 `open_page` actions add sources. `url_citation` annotations become `[n]` markers at
 citation ends, numbered in text order, with uncited read pages appended to sources.
 
-Once the answer stream is accepted, one extra low-effort Responses request asks for
-three follow-up questions using a JSON schema. That request is already spent if the
+The last `user` message always ends with a one-line reminder of the answer language,
+after any replayed answers that may be in another language. Once the answer stream is
+accepted, one extra low-effort Responses request asks for three follow-up questions
+using a JSON schema whose descriptions name that language. That request is already spent if the
 answer is stopped or fails; failure of this optional call does not erase the answer.
 Parallel sends answer text as one large delta before citations rather than streaming
 word by word, so a stopped turn has no partial text.
@@ -145,9 +184,15 @@ Brave offers no account OAuth route. Every request sends `X-Subscription-Token` 
   Fast, Search and Pro set `enable_citations: true` and
   `web_search_options.search_context_size` to `low`, `medium` and `high`. Research
   instead sets `enable_research: true`. Focus adds a source-preference paragraph to
-  the user message; no system message or separate related-question call is used.
+  the user message; no system message or separate related-question call is used. The
+  message opens with a lead line on a second attempt and always closes with a one-line
+  reminder naming the answer language. A `language` field is sent when the code is in
+  Brave's search-language set and the question names no language; a 422 `UNKNOWN`
+  failure on a request that carried it is retried once without the field.
 - `GET /res/v1/web/search`, used for key validation and the ten-result Search-only
-  fallback digest, with `text_decorations=false` and `result_filter=web` for the digest.
+  fallback digest, with `text_decorations=false` and `result_filter=web` for the digest
+  and `search_lang` mapped from the answer language (Portuguese and Chinese in the
+  device's regional form, Norwegian as `nb`, only for codes in Brave's enum).
 - `GET /res/v1/news/search` for Discover with `count=20`, `spellcheck=false` and
   `freshness=<UTC today minus three calendar days>to<today>`. This is a calendar-date
   range, not a rolling 72-hour window: a story can be a little older than 72 hours.
@@ -156,7 +201,9 @@ Brave offers no account OAuth route. Every request sends `X-Subscription-Token` 
 The answer stream's `<citation>` tags supply URL, favicon and snippet and become `[n]`
 chips in first-appearance order. `<queries>`, `<analyzing>`, `<thinking>` and
 `<progress>` become progress lines; `<blindspots>` is appended under **Knowledge
-gaps**. Related questions are not requested.
+gaps**, with the heading and the fallback digest's sentences in the answer's language
+where the app ships a translation and in English otherwise. Related questions are not
+requested.
 
 When Answers refuses the key's plan (`OPTION_NOT_IN_PLAN` or
 `RESOURCE_NOT_ALLOWED`) before answer text, the key is remembered for the process and
