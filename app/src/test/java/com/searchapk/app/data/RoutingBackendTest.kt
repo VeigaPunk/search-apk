@@ -15,6 +15,7 @@ import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.Focus
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Session
+import com.searchapk.app.data.language.answerIn
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,7 +54,7 @@ class RoutingBackendTest {
         override suspend fun discover(topic: DiscoverTopic) = listOf(DiscoverItem(title = name, url = "https://$name.test"))
     }
 
-    private fun request(provider: Provider?) = AskRequest("q", emptyList(), SearchMode.SEARCH, Focus.WEB, provider)
+    private fun request(provider: Provider?) = AskRequest("q", emptyList(), SearchMode.SEARCH, Focus.WEB, provider, answerIn("en"))
     private val exaApi = FakeBackend("exa-api")
     private val exaMcp = FakeBackend("exa-mcp")
     private val parallel = FakeBackend("parallel")

@@ -6,8 +6,8 @@ import com.searchapk.app.core.Focus
 import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Turn
-import com.searchapk.app.data.AnswerLanguage
 import com.searchapk.app.data.historyFor
+import com.searchapk.app.data.language.LanguageDirective
 import com.searchapk.app.data.threads.stripHistoryCitations
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -33,16 +33,18 @@ internal object Requests {
     // ---- web_search_exa -------------------------------------------------------------------
 
     /**
-     * Early sources for [request]. A follow-up also carries the previous question so pronouns
-     * ("how old is he?") still find the right pages; the objective explains the conversation
-     * and the [Focus] source preference when the server's schema takes one.
+     * Early sources for [request]. The pages come back in the language of the words in `query`,
+     * so a follow-up sends its latest question alone and leaves the earlier questions to the
+     * objective, which is enough for pronouns ("how old is he?") to find the right pages. A
+     * server whose schema takes no objective gets the previous question in the query instead.
      */
     fun webSearch(request: AskRequest, search: McpTool?): JsonObject = buildJsonObject {
         val question = request.query.trim()
-        val previous = earlierQuestions(request.history).lastOrNull()
+        val withObjective = search?.accepts("objective") == true
+        val previous = if (withObjective) null else earlierQuestions(request.history).lastOrNull()
         put("query", if (previous == null) question else "${previous.take(200)} $question")
         put("numResults", numResults(request.mode))
-        if (search?.accepts("objective") == true) put("objective", objective(request))
+        if (withObjective) put("objective", objective(request))
     }
 
     private fun numResults(mode: SearchMode) = when (mode) {
@@ -52,35 +54,53 @@ internal object Requests {
         SearchMode.RESEARCH -> 12
     }
 
-    private fun objective(request: AskRequest): String = buildString {
-        append("Find pages that directly answer: \"").append(request.query.trim()).append('"')
-        val earlier = earlierQuestions(request.history)
-        if (earlier.isNotEmpty()) {
-            append(". It is a follow-up in a conversation that earlier asked: ")
-            append(earlier.joinToString("; ") { "\"${it.take(200)}\"" })
+    /**
+     * The conversation, the [Focus] source preference and the page language. Only the question
+     * has no length bound, so it is the part that gives way to [MAX_OBJECTIVE]: the sentences
+     * after it, the page language last, always fit.
+     */
+    private fun objective(request: AskRequest): String {
+        val rest = buildString {
+            val earlier = earlierQuestions(request.history)
+            if (earlier.isNotEmpty()) {
+                append(". It is a follow-up in a conversation that earlier asked: ")
+                append(earlier.joinToString("; ") { "\"${it.take(200)}\"" })
+            }
+            append(". Rank specific, authoritative pages first; skip thin, off-topic or duplicate pages.")
+            sourcePreference(request.focus)?.let { append(' ').append(it) }
+            pageLanguage(request)?.let { append(' ').append(it) }
         }
-        append(". Rank specific, authoritative pages first; skip thin, off-topic or duplicate pages.")
-        sourcePreference(request.focus)?.let { append(' ').append(it) }
-    }.take(MAX_OBJECTIVE)
+        val opening = "Find pages that directly answer: \""
+        return opening + request.query.trim().take(MAX_OBJECTIVE - opening.length - 1 - rest.length) + '"' + rest
+    }
+
+    /**
+     * Naming the language raises the share of pages written in it; it tilts a query that has the
+     * language in its words and does not turn one that has not. English questions already get
+     * English pages only, so their objective says nothing about language.
+     */
+    private fun pageLanguage(request: AskRequest): String? =
+        if (request.language.code == "en") null else "Prefer pages written in ${LanguageDirective.language(request)}."
 
     private fun earlierQuestions(history: List<Turn>) =
         history.map { it.query.trim() }.filter { it.isNotEmpty() }.takeLast(HISTORY_TURNS)
 
     // ---- agent_run ------------------------------------------------------------------------
 
-
     /**
-     * A new Agent run that writes the answer, its sources and three follow-up questions. A
-     * server without `systemPrompt` still gets the language rules in its query.
+     * A new Agent run that writes the answer, its sources and three follow-up questions. For a
+     * server without `systemPrompt` the query is the whole prompt: the language rules open it
+     * (after the lead on a second attempt) and the reminder of [agentQuery] closes it.
      */
     fun agentRun(request: AskRequest, agent: McpTool): JsonObject = buildJsonObject {
         if (agent.accepts("systemPrompt")) {
             put("query", agentQuery(request))
-            put("systemPrompt", systemPrompt(request.mode, request.focus))
+            put("systemPrompt", systemPrompt(request))
         } else {
-            put("query", agentQuery(request) + "\n\n" + AnswerLanguage.RULE + " " + AnswerLanguage.RELATED_RULE)
+            val rules = LanguageDirective.answer(request) + " " + LanguageDirective.related(request)
+            put("query", listOfNotNull(LanguageDirective.lead(request), rules, agentQuery(request)).joinToString("\n\n"))
         }
-        if (agent.accepts("outputSchema")) put("outputSchema", ANSWER_SCHEMA)
+        if (agent.accepts("outputSchema")) put("outputSchema", answerSchema(request))
         effort(request.mode, agent.allowedValues("effort"))?.let { put("effort", it) }
     }
 
@@ -103,6 +123,10 @@ internal object Requests {
         return if (allowed == null) preference.first() else preference.firstOrNull { it in allowed }
     }
 
+    /**
+     * The task for the Agent: the replayed conversation, then the question. The answer language
+     * closes it, so earlier answers in another language are not the last thing the Agent reads.
+     */
     fun agentQuery(request: AskRequest): String = buildString {
         val earlier = request.historyFor(Provider.EXA).filter { it.query.isNotBlank() }.takeLast(HISTORY_TURNS)
         if (earlier.isNotEmpty()) {
@@ -114,6 +138,7 @@ internal object Requests {
             append("\nFollow-up question: ")
         }
         append(request.query.trim())
+        append("\n\n").append(LanguageDirective.reminder(request))
     }
 
     private fun compactAnswer(turn: Turn): String? {
@@ -123,7 +148,8 @@ internal object Requests {
         return text.take(HISTORY_ANSWER_CHARS).substringBeforeLast(' ') + "…"
     }
 
-    fun systemPrompt(mode: SearchMode, focus: Focus): String = buildString {
+    fun systemPrompt(request: AskRequest): String = buildString {
+        LanguageDirective.lead(request)?.let { append(it).append(' ') }
         append(
             "You are the answer engine of a search app. Answer the user's question directly in well-structured Markdown: " +
                 "lead with the answer in one or two sentences, then add short sections, bullet lists or a table only where they help. " +
@@ -135,7 +161,7 @@ internal object Requests {
         )
         append("Put the whole Markdown answer in `answer`, and give three short follow-up questions the user is likely to ask next in `relatedQuestions`. ")
         append(
-            when (mode) {
+            when (request.mode) {
                 SearchMode.FAST -> "Keep it brief: two to four sentences or a short list."
                 SearchMode.SEARCH -> "Keep it concise, around 150 to 300 words."
                 SearchMode.PRO -> "Give a thorough answer with short sections, checking key facts across several sources."
@@ -143,9 +169,9 @@ internal object Requests {
                     "Write an in-depth report with headings that compares sources and notes disagreements or open questions."
             },
         )
-        sourcePreference(focus)?.let { append(' ').append(it) }
+        sourcePreference(request.focus)?.let { append(' ').append(it) }
         // Last, so they outweigh the English instructions above and the language of the sources.
-        append(' ').append(AnswerLanguage.RULE).append(' ').append(AnswerLanguage.RELATED_RULE)
+        append(' ').append(LanguageDirective.answer(request)).append(' ').append(LanguageDirective.related(request))
     }
 
     private fun sourcePreference(focus: Focus): String? = when (focus) {
@@ -157,12 +183,17 @@ internal object Requests {
     }
 
     /** Agent API `outputSchema`: the answer, its numbered sources and follow-up questions in one run. */
-    val ANSWER_SCHEMA: JsonObject = buildJsonObject {
+    fun answerSchema(request: AskRequest): JsonObject = buildJsonObject {
+        val language = LanguageDirective.language(request)
         put("type", "object")
         putJsonObject("properties") {
             putJsonObject("answer") {
                 put("type", "string")
-                put("description", "The complete answer in Markdown with inline [n] citations, in the language of the user's latest question.")
+                put(
+                    "description",
+                    "The complete answer in Markdown with inline [n] citations, written in $language " +
+                        "unless the user's latest question explicitly asks for another language.",
+                )
             }
             putJsonObject("sources") {
                 put("type", "array")
@@ -186,7 +217,7 @@ internal object Requests {
             putJsonObject("relatedQuestions") {
                 put("type", "array")
                 put("maxItems", 3)
-                put("description", "Three short follow-up questions, in the language of the user's latest question.")
+                put("description", "Three short follow-up questions, written in $language.")
                 putJsonObject("items") { put("type", "string") }
             }
         }

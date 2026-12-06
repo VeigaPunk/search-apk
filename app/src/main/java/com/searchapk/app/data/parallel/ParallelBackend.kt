@@ -12,8 +12,8 @@ import com.searchapk.app.core.SearchBackend
 import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Source
-import com.searchapk.app.data.AnswerLanguage
 import com.searchapk.app.data.historyFor
+import com.searchapk.app.data.language.LanguageDirective
 import com.searchapk.app.data.threads.stripHistoryCitations
 import java.io.IOException
 import java.time.Instant
@@ -123,7 +123,7 @@ class ParallelBackend(
         withApiKeyRequest(streamingHttp, RESPONSES_PATH, body, ACCEPT_SSE) { response ->
             if (related == null && response.code == 200) {
                 // Starts once the answer stream is accepted so the low-effort call runs alongside the research instead of after it.
-                related = turnScope.async { fetchRelatedQuestions(request.query) }
+                related = turnScope.async { fetchRelatedQuestions(request) }
             }
             val state = AnswerState()
             consumeSse(response.body.source()) { payload ->
@@ -134,11 +134,14 @@ class ParallelBackend(
         return related
     }
 
-    private suspend fun fetchRelatedQuestions(query: String): List<String> = try {
+    private suspend fun fetchRelatedQuestions(request: AskRequest): List<String> = try {
+        val language = LanguageDirective.language(request)
         val body = buildJsonObject {
             put("model", MODEL)
             put("reasoning", buildJsonObject { put("effort", "low") })
-            put("input", "Suggest 3 short follow-up questions a curious reader might ask next. ${AnswerLanguage.RELATED_RULE} Question: $query")
+            // The question travels alone: English scaffolding in the same message outweighs a short question's language.
+            put("instructions", "$RELATED_INSTRUCTIONS ${LanguageDirective.related(request)}")
+            put("input", request.query)
             put(
                 "text",
                 buildJsonObject {
@@ -154,7 +157,12 @@ class ParallelBackend(
                                     put("properties", buildJsonObject {
                                         put("questions", buildJsonObject {
                                             put("type", "array")
-                                            put("items", buildJsonObject { put("type", "string") })
+                                            // Parallel documents that field descriptions guide what is written into the field.
+                                            put("description", "3 short follow-up questions, each written in $language.")
+                                            put("items", buildJsonObject {
+                                                put("type", "string")
+                                                put("description", "One follow-up question written in $language.")
+                                            })
                                         })
                                     })
                                     put("required", buildJsonArray { add("questions") })
@@ -178,7 +186,7 @@ class ParallelBackend(
     }
 
     private fun answerBody(request: AskRequest): String {
-        val instructionText = instructions(request.mode, request.focus)
+        val instructionText = instructions(request)
         return buildJsonObject {
             put("model", MODEL)
             put("input", inputFor(request, instructionText))
@@ -206,8 +214,13 @@ class ParallelBackend(
         }.toString()
     }
 
+    /**
+     * The Responses API has no language field, so the language rides on the text: the final user
+     * message ends with it, after any replayed answers that may be in another language.
+     */
     private fun inputFor(request: AskRequest, instructions: String): JsonElement {
-        if (request.history.isEmpty()) return JsonPrimitive(request.query.take(MAX_QUERY_LENGTH))
+        val query = request.query.take(MAX_QUERY_LENGTH) + "\n\n" + LanguageDirective.reminder(request)
+        if (request.history.isEmpty()) return JsonPrimitive(query)
 
         val turns = request.historyFor(Provider.PARALLEL).takeLast(MAX_HISTORY_TURNS).map { turn ->
             buildList {
@@ -216,7 +229,6 @@ class ParallelBackend(
                 if (answer.isNotEmpty()) add("assistant" to answer)
             }
         }.toMutableList()
-        val query = request.query.take(MAX_QUERY_LENGTH)
         while (turns.isNotEmpty() && contentLength(turns) + query.length + instructions.length > MAX_REQUEST_LENGTH) {
             turns.removeAt(0)
         }
@@ -533,12 +545,17 @@ class ParallelBackend(
         if (data.isNotEmpty() && data.toString() != "[DONE]") onPayload(data.toString())
     }
 
-    private fun instructions(mode: SearchMode, focus: Focus): String = buildString {
+    private fun instructions(request: AskRequest): String = buildString {
+        // Parallel prepends the instructions to the request, so the language is named before the English scaffolding and again after it.
+        append(LanguageDirective.lead(request) ?: languageOpening(request)).append(' ')
         append(BASE_INSTRUCTIONS)
-        if (mode == SearchMode.RESEARCH) append(' ').append(RESEARCH_INSTRUCTIONS)
-        focusHint(focus)?.let { append(' ').append(it) }
-        append(' ').append(AnswerLanguage.RULE)
+        if (request.mode == SearchMode.RESEARCH) append(' ').append(RESEARCH_INSTRUCTIONS)
+        focusHint(request.focus)?.let { append(' ').append(it) }
+        append(' ').append(LanguageDirective.answer(request))
     }
+
+    private fun languageOpening(request: AskRequest): String =
+        "Write the entire answer in ${LanguageDirective.language(request)} unless the user's latest question explicitly asks for another language."
 
     private fun focusHint(focus: Focus): String? = when (focus) {
         Focus.WEB -> null
@@ -777,6 +794,8 @@ class ParallelBackend(
         const val RESEARCH_INSTRUCTIONS =
             "Write an in-depth report: open with a short summary, then cover the topic in sections with " +
                 "headings, compare viewpoints and note open questions."
+        const val RELATED_INSTRUCTIONS =
+            "Suggest 3 short follow-up questions a curious reader might ask next about the user's question. Do not answer the question."
 
         const val OUT_OF_CREDITS_MESSAGE =
             "Your Parallel account is out of credits. Add credits at platform.parallel.ai and try again."

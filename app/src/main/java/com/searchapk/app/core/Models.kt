@@ -122,6 +122,28 @@ data class SearchThread(
     val updatedAt: Long,
 )
 
+/**
+ * The language an answer should be written in. The app works it out on the device before a
+ * backend is called, so a provider is told the language by name instead of having to infer it.
+ */
+data class AnswerLanguage(
+    /** Primary language subtag, e.g. "pt". */
+    val code: String,
+    /**
+     * True when the latest question is clearly written in [code]. False when the question is too
+     * short or ambiguous to tell (keywords, a name) and [code] comes from an earlier question of
+     * the thread or from the device language.
+     */
+    val fromQuestion: Boolean,
+    /** Languages an answer may arrive in without being asked for again; always includes [code]. */
+    val accepted: Set<String>,
+    /**
+     * The latest question names a language, so the user may be asking for an answer or a
+     * translation in it: the language of what comes back is not checked.
+     */
+    val namesLanguage: Boolean,
+)
+
 data class AskRequest(
     val query: String,
     /**
@@ -136,6 +158,9 @@ data class AskRequest(
      * the turn's tag and the route cannot disagree. Null when no provider was signed in.
      */
     val provider: Provider?,
+    val language: AnswerLanguage,
+    /** Second attempt after an answer in the wrong language was discarded: backends state the language rule first as well as last. */
+    val languageRetry: Boolean = false,
 )
 
 sealed interface AnswerEvent {
@@ -143,8 +168,11 @@ sealed interface AnswerEvent {
     data class Status(val message: String) : AnswerEvent
     /** Complete source list so far; replaces any earlier list. Index + 1 is the citation number. */
     data class Sources(val sources: List<Source>) : AnswerEvent
-    /** Markdown to append to the answer. */
-    data class TextDelta(val text: String) : AnswerEvent
+    /**
+     * Markdown to append to the answer. [appWritten] marks text the app composed itself (not the
+     * provider's model), which asking again would not change: its language is never checked.
+     */
+    data class TextDelta(val text: String, val appWritten: Boolean = false) : AnswerEvent
     /** Suggested follow-up questions (0 to 5). */
     data class Related(val questions: List<String>) : AnswerEvent
 }

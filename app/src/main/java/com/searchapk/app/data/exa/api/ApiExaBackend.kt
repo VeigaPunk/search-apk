@@ -12,8 +12,8 @@ import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.Focus
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Source
-import com.searchapk.app.data.AnswerLanguage
 import com.searchapk.app.data.historyFor
+import com.searchapk.app.data.language.LanguageDirective
 import com.searchapk.app.data.publishedInstant
 import java.io.IOException
 import java.time.Instant
@@ -75,8 +75,8 @@ class ApiExaBackend(
     override fun ask(request: AskRequest): Flow<AnswerEvent> = channelFlow {
         send(AnswerEvent.Status(STATUS_SEARCHING))
         try {
-            streamAnswer(composeQuery(request), request)
-            emitRelatedQuestions(request.query)
+            streamAnswer(composeQuery(request, MAX_HISTORY_ANSWER), request)
+            emitRelatedQuestions(request)
         } catch (error: Exception) {
             currentCoroutineContext().ensureActive()
             // Closing rather than failing the producer lets the collector drain already-sent text.
@@ -107,11 +107,12 @@ class ApiExaBackend(
     }
 
     private suspend fun ProducerScope<AnswerEvent>.streamAnswer(query: String, request: AskRequest) {
+        // No `userLocation`: the request carries no region, and a language does not identify a country.
         val body = buildJsonObject {
             put("query", query)
             put("stream", true)
             put("model", modelFor(request.mode))
-            put("systemPrompt", systemPrompt(request.focus))
+            put("systemPrompt", systemPrompt(request))
         }.toString()
         var textSeen = false
         withApiKeyRequest(streamingHttp, ANSWER_PATH, body, ACCEPT_SSE) { response ->
@@ -151,17 +152,14 @@ class ApiExaBackend(
         return seenText
     }
 
-    private suspend fun ProducerScope<AnswerEvent>.emitRelatedQuestions(originalQuery: String) {
+    private suspend fun ProducerScope<AnswerEvent>.emitRelatedQuestions(request: AskRequest) {
         val questions = try {
             withTimeout(RELATED_TIMEOUT_MS) {
                 val body = buildJsonObject {
-                    put(
-                        "query",
-                        "Suggest 3 short follow-up questions for the question below. ${AnswerLanguage.RELATED_RULE}\n\n" +
-                            "Question: $originalQuery",
-                    )
+                    put("query", composeQuery(request, answerChars = 0))
+                    put("systemPrompt", relatedSystemPrompt(request))
                     put("model", "exa-fast")
-                    put("outputSchema", relatedOutputSchema())
+                    put("outputSchema", relatedOutputSchema(request))
                 }.toString()
                 withApiKeyRequest(http, ANSWER_PATH, body, ACCEPT_JSON) { response ->
                     parseRelatedQuestions(response.body.string())
@@ -380,41 +378,47 @@ class ApiExaBackend(
     private fun parseJsonObject(text: String): JsonObject? =
         runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject
 
-    private fun composeQuery(request: AskRequest): String {
-        if (request.history.isEmpty()) return request.query.take(MAX_QUERY_LENGTH)
-        val suffix = "\n\nFollow-up question: ${request.query}"
-        if (suffix.length >= MAX_QUERY_LENGTH) return request.query.take(MAX_QUERY_LENGTH)
+    /**
+     * `query` is Exa's retrieval query as well as the question, and its sources come back in the
+     * language of the query's words. A follow-up therefore opens with the latest question and
+     * replays at most [MAX_HISTORY_TURNS] earlier turns after it, and no instruction is added:
+     * those go in `systemPrompt`, where their English cannot pull English sources.
+     * [answerChars] is how much of each earlier answer is replayed; 0 replays the questions alone.
+     */
+    private fun composeQuery(request: AskRequest, answerChars: Int): String {
+        val question = request.query.take(MAX_QUERY_LENGTH)
+        if (request.history.isEmpty()) return question
 
-        val header = "Earlier in this conversation:"
-        val budget = MAX_QUERY_LENGTH - suffix.length
+        var budget = MAX_QUERY_LENGTH - question.length - CONTEXT_HEADER.length
         val sections = ArrayDeque<String>()
-        var used = header.length
-        for (turn in request.historyFor(Provider.EXA).takeLast(3).asReversed()) {
+        for (turn in request.historyFor(Provider.EXA).takeLast(MAX_HISTORY_TURNS).asReversed()) {
             val section = buildString {
                 append("Q: ").append(turn.query.trim())
                 val answer = turn.answer.trim()
-                if (answer.isNotEmpty()) {
-                    append("\nA: ").append(answer.take(MAX_HISTORY_ANSWER))
-                    if (answer.length > MAX_HISTORY_ANSWER) append('…')
+                if (answerChars > 0 && answer.isNotEmpty()) {
+                    append("\nA: ").append(answer.take(answerChars))
+                    if (answer.length > answerChars) append('…')
                 }
             }
             val cost = section.length + 2
-            if (used + cost > budget) break
+            if (cost > budget) break
             sections.addFirst(section)
-            used += cost
+            budget -= cost
         }
-        if (sections.isEmpty()) return request.query.take(MAX_QUERY_LENGTH)
+        if (sections.isEmpty()) return question
         return buildString {
-            append(header)
+            append(question).append(CONTEXT_HEADER)
             for (section in sections) append("\n\n").append(section)
-            append(suffix)
         }
     }
 
-    private fun systemPrompt(focus: Focus): String {
+    private fun systemPrompt(request: AskRequest): String {
+        // Exa adds this prompt to instructions of its own, so the language is named first as well as last.
+        val opening = LanguageDirective.lead(request)
+            ?: "Answer language: ${LanguageDirective.language(request)}, with the exceptions in the language rule at the end."
         val base = "Answer in clear Markdown. Lead with the direct answer, then add brief supporting detail. " +
             "Use short paragraphs; use headings and lists only when they make the answer easier to scan."
-        val preference = when (focus) {
+        val preference = when (request.focus) {
             Focus.WEB -> null
             Focus.ACADEMIC -> "Prefer peer-reviewed papers and scholarly sources."
             Focus.NEWS -> "Prefer recent reporting from established news outlets."
@@ -422,7 +426,21 @@ class ApiExaBackend(
             Focus.CODE -> "Prefer official documentation, GitHub and Stack Overflow."
         }
         // The language rule goes last so it outweighs the English instructions above.
-        return listOfNotNull(base, preference, AnswerLanguage.RULE).joinToString(" ")
+        return listOfNotNull(opening, base, queryLayout(request), preference, LanguageDirective.answer(request)).joinToString(" ")
+    }
+
+    /** The task and its language stay out of `query`, which Exa also searches with. */
+    private fun relatedSystemPrompt(request: AskRequest): String = listOfNotNull(
+        "Do not answer the query. Suggest three short follow-up questions the user is likely to ask next.",
+        queryLayout(request),
+        LanguageDirective.related(request),
+    ).joinToString(" ")
+
+    /** Tells Exa which part of a follow-up's `query` is the question, since the query itself carries no instruction. */
+    private fun queryLayout(request: AskRequest): String? = if (request.history.isEmpty()) {
+        null
+    } else {
+        "The query opens with the user's latest question; any earlier conversation after it is context only."
     }
 
     private fun modelFor(mode: SearchMode): String = when (mode) {
@@ -440,15 +458,23 @@ class ApiExaBackend(
         DiscoverTopic.SPORTS -> "The latest sports news and results today"
     }
 
-    private fun relatedOutputSchema(): JsonObject = buildJsonObject {
-        put("type", "object")
-        put("properties", buildJsonObject {
-            put("questions", buildJsonObject {
-                put("type", "array")
-                put("items", buildJsonObject { put("type", "string") })
+    private fun relatedOutputSchema(request: AskRequest): JsonObject {
+        val language = LanguageDirective.language(request)
+        return buildJsonObject {
+            put("type", "object")
+            put("description", "Follow-up questions to the query, not an answer to it.")
+            put("properties", buildJsonObject {
+                put("questions", buildJsonObject {
+                    put("type", "array")
+                    put("description", "Three short follow-up questions the user is likely to ask next, each written in $language.")
+                    put("items", buildJsonObject {
+                        put("type", "string")
+                        put("description", "One follow-up question, written in $language.")
+                    })
+                })
             })
-        })
-        put("required", buildJsonArray { add("questions") })
+            put("required", buildJsonArray { add("questions") })
+        }
     }
 
 
@@ -485,7 +511,9 @@ class ApiExaBackend(
         const val STATUS_SEARCHING = "Searching the web"
         const val DISCOVER_RESULTS = 20
         const val MAX_QUERY_LENGTH = 4000
+        const val MAX_HISTORY_TURNS = 3
         const val MAX_HISTORY_ANSWER = 500
+        const val CONTEXT_HEADER = "\n\nEarlier in this conversation, for context (oldest first):"
         const val MAX_SNIPPET = 300
         const val OUT_OF_CREDITS_MESSAGE = "Your Exa account is out of credits. Add credits and try again."
         const val RATE_LIMITED_MESSAGE = "Exa is rate-limiting requests. Try again in a moment."

@@ -15,6 +15,10 @@ import com.searchapk.app.core.Focus
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Session
 import com.searchapk.app.core.Turn
+import com.searchapk.app.data.language.PORTUGUESE
+import com.searchapk.app.data.language.PORTUGUESE_LEAD
+import com.searchapk.app.data.language.PORTUGUESE_RELATED_RULE
+import com.searchapk.app.data.language.PORTUGUESE_RULE
 import java.io.IOException
 import java.time.Instant
 import java.time.temporal.ChronoUnit
@@ -308,8 +312,10 @@ class ApiExaBackendTest {
             assertEquals(model, body.getString("model"))
             assertTrue(body.getBoolean("stream"))
             assertEquals("What is Exa?", body.getString("query"))
-            assertTrue(body.getString("systemPrompt").contains("Markdown"))
-            assertTrue(body.getString("systemPrompt").endsWith(com.searchapk.app.data.AnswerLanguage.RULE))
+            assertFalse(body.has("userLocation"))
+            val prompt = body.getString("systemPrompt")
+            assertTrue(prompt.substringBefore("Answer in clear Markdown").contains(PORTUGUESE_NAME))
+            assertTrue(prompt.endsWith(PORTUGUESE_RULE))
             server.takeRequest() // the follow-up-questions call
         }
     }
@@ -340,7 +346,7 @@ class ApiExaBackendTest {
     }
 
     @Test
-    fun historyBuildsCompactFollowUpQuery() = runTest {
+    fun followUpQueryOpensWithTheLatestQuestionAndReplaysRecentTurnsAfterIt() = runTest {
         val longAnswer = "a".repeat(900)
         val history = listOf(
             turn(1, "question one", "answer one"),
@@ -358,18 +364,54 @@ class ApiExaBackendTest {
         }
 
         val query = server.takeRequest().bodyJson().getString("query")
+        assertTrue(query.startsWith("What is Exa?\n"))
         assertFalse(query.contains("question one"))
-        assertTrue(query.contains("question two"))
-        assertTrue(query.contains("question three"))
-        assertTrue(query.contains("question four"))
-        assertTrue(query.endsWith("Follow-up question: What is Exa?"))
+        val positions = listOf("question two", "question three", "question four").map(query::indexOf)
+        assertTrue(positions.all { it > 0 })
+        assertEquals(positions.sorted(), positions)
         val truncated = query
             .substringAfter("Q: question three")
             .substringAfter("A: ")
             .substringBefore("\n\n")
         assertEquals(501, truncated.length)
         assertTrue(truncated.startsWith("a".repeat(500)))
+        // The query is also what Exa searches with: the language is named in the system prompt only.
+        assertFalse(query.contains("Portuguese"))
+
+        // The follow-up-questions call gets the topic from the earlier questions, not their answers.
+        val related = server.takeRequest().bodyJson().getString("query")
+        assertTrue(related.startsWith("What is Exa?\n"))
+        assertTrue(related.contains("question four"))
+        assertFalse(related.contains("answer four"))
+    }
+
+    @Test
+    fun followUpQueryStaysWithinTheLengthLimitWithLongHistory() = runTest {
+        val history = (1..3).map { turn(it, "question $it " + "q".repeat(1_500), "b".repeat(900)) }
+        server.enqueue(sseResponse(sseData(textChunk("ok"))))
+        server.enqueue(errorResponse(500))
+
+        backend().ask(askRequest(history = history)).toList()
+
+        val query = server.takeRequest().bodyJson().getString("query")
         assertTrue(query.length <= 4000)
+        assertTrue(query.startsWith("What is Exa?\n"))
+        assertFalse(query.contains("question 1 "))
+        assertTrue(query.contains("question 3 "))
+    }
+
+    @Test
+    fun secondAttemptOpensTheSystemPromptWithTheLanguageOnce() = runTest {
+        server.enqueue(sseResponse(sseData(textChunk("ok"))))
+        server.enqueue(errorResponse(500))
+
+        backend().ask(askRequest().copy(languageRetry = true)).toList()
+
+        val prompt = server.takeRequest().bodyJson().getString("systemPrompt")
+        assertTrue(prompt.startsWith("$PORTUGUESE_LEAD Answer in clear Markdown."))
+        assertTrue(prompt.endsWith(PORTUGUESE_RULE))
+        // The retry's lead replaces the first attempt's opening sentence: named at the start and the end only.
+        assertEquals(2, prompt.split(PORTUGUESE_NAME).size - 1)
     }
 
     @Test
@@ -391,8 +433,8 @@ class ApiExaBackendTest {
 
         val query = server.takeRequest().bodyJson().getString("query")
         assertEquals(
-            "Earlier in this conversation:\n\nQ: brave question\n\nQ: old question\n\nQ: exa question\nA: exa answer\n\n" +
-                "Follow-up question: What is Exa?",
+            "What is Exa?\n\nEarlier in this conversation, for context (oldest first):\n\nQ: brave question\n\n" +
+                "Q: old question\n\nQ: exa question\nA: exa answer",
             query,
         )
         server.takeRequest() // the related call
@@ -422,13 +464,16 @@ class ApiExaBackendTest {
         val related = server.takeRequest().bodyJson()
         assertEquals("exa-fast", related.getString("model"))
         assertFalse(related.optBoolean("stream", false))
-        assertTrue(related.getString("query").contains("What is Exa?"))
-        assertTrue(related.getString("query").contains(com.searchapk.app.data.AnswerLanguage.RELATED_RULE))
+        assertEquals("What is Exa?", related.getString("query"))
+        assertTrue(related.getString("systemPrompt").contains("follow-up questions"))
+        assertTrue(related.getString("systemPrompt").endsWith(PORTUGUESE_RELATED_RULE))
         val schema = related.getJSONObject("outputSchema")
         assertEquals("object", schema.getString("type"))
         val questions = schema.getJSONObject("properties").getJSONObject("questions")
         assertEquals("array", questions.getString("type"))
+        assertTrue(questions.getString("description").contains(PORTUGUESE_NAME))
         assertEquals("string", questions.getJSONObject("items").getString("type"))
+        assertTrue(questions.getJSONObject("items").getString("description").contains(PORTUGUESE_NAME))
     }
 
     @Test
@@ -660,7 +705,7 @@ class ApiExaBackendTest {
         mode: SearchMode = SearchMode.SEARCH,
         focus: Focus = Focus.WEB,
         history: List<Turn> = emptyList(),
-    ) = AskRequest("What is Exa?", history, mode, focus, Provider.EXA)
+    ) = AskRequest("What is Exa?", history, mode, focus, Provider.EXA, PORTUGUESE)
 
     private fun turn(index: Int, query: String, answer: String, provider: Provider? = Provider.EXA) = Turn(
         id = "turn-$index",
@@ -759,6 +804,9 @@ class ApiExaBackendTest {
     }
 
     private companion object {
+        /** The answer language as the request names it. */
+        private const val PORTUGUESE_NAME = "Portuguese (português, pt)"
+
         private const val invalidKeyBody =
             """{"requestId":"r","error":"Invalid API key","tag":"INVALID_API_KEY"}"""
 

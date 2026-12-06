@@ -11,6 +11,12 @@ import com.searchapk.app.core.Focus
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Source
 import com.searchapk.app.core.Turn
+import com.searchapk.app.data.language.LanguageDirective
+import com.searchapk.app.data.language.PORTUGUESE
+import com.searchapk.app.data.language.PORTUGUESE_LEAD
+import com.searchapk.app.data.language.PORTUGUESE_RELATED_RULE
+import com.searchapk.app.data.language.PORTUGUESE_RULE
+import com.searchapk.app.data.language.answerIn
 import com.searchapk.app.core.TurnStatus
 import java.time.Clock
 import java.time.Instant
@@ -27,7 +33,9 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.putJsonObject
 import mockwebserver3.MockResponse
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -43,7 +51,7 @@ class McpExaBackendTest {
     private val server = FakeMcpServer()
     private val auth = FakeAuth()
     private val clock = Clock.fixed(Instant.parse("2026-11-21T23:30:00Z"), ZoneOffset.UTC)
-    private val question = AskRequest("How do lithium-ion batteries degrade over time?", emptyList(), SearchMode.SEARCH, Focus.WEB, Provider.EXA)
+    private val question = AskRequest("How do lithium-ion batteries degrade over time?", emptyList(), SearchMode.SEARCH, Focus.WEB, Provider.EXA, PORTUGUESE)
 
     private fun backend() = McpExaBackend(
         OkHttpClient(),
@@ -143,9 +151,12 @@ class McpExaBackendTest {
 
         val (create, resume) = server.toolCalls(AGENT_RUN)
         val createArgs = create.arguments!!
-        assertEquals("How do lithium-ion batteries degrade over time?", createArgs["query"].asString)
+        assertEquals("How do lithium-ion batteries degrade over time?\n\n${LanguageDirective.reminder(question)}", createArgs["query"].asString)
         assertEquals("low", createArgs["effort"].asString)
         assertEquals(setOf("answer", "sources", "relatedQuestions"), createArgs["outputSchema"]!!.jsonObject["properties"]!!.jsonObject.keys)
+        val properties = createArgs["outputSchema"]!!.jsonObject["properties"]!!.jsonObject
+        assertTrue(properties["answer"].toString().contains("written in Portuguese (português, pt) unless"))
+        assertTrue(properties["relatedQuestions"].toString().contains("written in Portuguese (português, pt)."))
         assertNotNull(create.params!!["_meta"].asObject!!["progressToken"])
         assertEquals(mapOf("runId" to "agent_run_01kfx3q9d2e8v7w6t5s4r3p2n1"), resume.arguments!!.mapValues { it.value.asString })
     }
@@ -235,19 +246,42 @@ class McpExaBackendTest {
             provider = Provider.EXA,
         )
 
-        backend().ask(AskRequest("How old is he?", listOf(earlier), SearchMode.FAST, Focus.NEWS, Provider.EXA)).toList()
+        val followUp = AskRequest("How old is he?", listOf(earlier), SearchMode.FAST, Focus.NEWS, Provider.EXA, PORTUGUESE)
+        backend().ask(followUp).toList()
 
+        // The words of the query decide the language of the pages, so the earlier question stays out of it.
         val search = server.toolCalls(WEB_SEARCH).single().arguments!!
-        assertEquals("Who is the CEO of OpenAI? How old is he?", search["query"].asString)
+        assertEquals("How old is he?", search["query"].asString)
         assertTrue(search["objective"].asString!!.contains("\"Who is the CEO of OpenAI?\""))
+        assertTrue(search["objective"].asString!!.contains(PORTUGUESE_PAGES))
+        // Without an objective the previous question in the query is all that resolves "he".
+        val bare = Requests.webSearch(followUp, tool(WEB_SEARCH, "query", "numResults"))
+        assertEquals("Who is the CEO of OpenAI? How old is he?", bare["query"].asString)
+        assertFalse(bare.containsKey("objective"))
         val agent = server.toolCalls(AGENT_RUN).first().arguments!!
         val query = agent["query"].asString!!
         assertTrue(query.startsWith("Conversation so far (oldest first):\nUser: Who is the CEO of OpenAI?\nAssistant: Sam Altman is the CEO of OpenAI."))
-        assertTrue(query.endsWith("…\n\nFollow-up question: How old is he?"))
+        assertTrue(query.endsWith("…\n\nFollow-up question: How old is he?\n\n${LanguageDirective.reminder(followUp)}"))
         assertEquals("minimal", agent["effort"].asString)
         assertTrue(agent["systemPrompt"].asString!!.contains("recent reporting"))
-        assertTrue(agent["systemPrompt"].asString!!.contains(com.searchapk.app.data.AnswerLanguage.RULE))
-        assertTrue(agent["systemPrompt"].asString!!.contains(com.searchapk.app.data.AnswerLanguage.RELATED_RULE))
+        assertTrue(agent["systemPrompt"].asString!!.endsWith("$PORTUGUESE_RULE $PORTUGUESE_RELATED_RULE"))
+    }
+
+    @Test
+    fun objectiveNamesThePageLanguageWithinTheToolsLimit() {
+        val search = tool(WEB_SEARCH, "query", "numResults", "objective")
+        val turns = List(5) { Turn(id = "t$it", query = "earlier question $it ".repeat(50), mode = SearchMode.SEARCH, focus = Focus.WEB, createdAt = 0) }
+        val long = AskRequest("pasted text ".repeat(500), turns, SearchMode.SEARCH, Focus.CODE, Provider.EXA, PORTUGUESE)
+
+        val objective = Requests.webSearch(long, search)["objective"].asString!!
+
+        // The tool's schema rejects an objective above 4096 characters.
+        assertTrue(objective.length <= 4_096)
+        assertTrue(objective.contains("earlier question 4"))
+        assertTrue(objective.contains(PORTUGUESE_PAGES))
+        // An English question already gets English pages only.
+        val english = Requests.webSearch(question.copy(language = answerIn("en")), search)["objective"].asString!!
+        assertFalse(english.contains("Prefer pages written in"))
     }
 
     @Test
@@ -281,13 +315,13 @@ class McpExaBackendTest {
 
         assertEquals(
             "Conversation so far (oldest first):\nUser: parallel question\nUser: old question\nUser: exa question\n" +
-                "Assistant: exa answer\n\nFollow-up question: What next?",
+                "Assistant: exa answer\n\nFollow-up question: What next?\n\n${LanguageDirective.reminder(question)}",
             query,
         )
     }
 
     @Test
-    fun agentWithoutSystemPromptStillGetsLanguageRules() = runTest {
+    fun agentWithoutSystemPromptGetsTheLanguageRuleOnceAndTheReminder() = runTest {
         server.toolsList = McpFixtures.TOOLS_LIST_OAUTH_RESULT.replace("\"systemPrompt\":", "\"removedPrompt\":")
         scriptSearch()
         scriptAgentCompletesAfterOnePoll()
@@ -296,9 +330,24 @@ class McpExaBackendTest {
 
         val agent = server.toolCalls(AGENT_RUN).first().arguments!!
         assertFalse(agent.containsKey("systemPrompt"))
-        assertTrue(agent["query"].asString!!.endsWith(
-            com.searchapk.app.data.AnswerLanguage.RULE + " " + com.searchapk.app.data.AnswerLanguage.RELATED_RULE,
-        ))
+        assertEquals(
+            "$PORTUGUESE_RULE $PORTUGUESE_RELATED_RULE\n\n${question.query}\n\n${LanguageDirective.reminder(question)}",
+            agent["query"].asString,
+        )
+    }
+
+    @Test
+    fun secondAttemptOpensWithTheLanguageToo() {
+        val retry = question.copy(languageRetry = true)
+
+        assertFalse(Requests.systemPrompt(question).contains(PORTUGUESE_LEAD))
+        assertTrue(Requests.systemPrompt(retry).startsWith("$PORTUGUESE_LEAD You are the answer engine of a search app."))
+        assertTrue(Requests.systemPrompt(retry).endsWith("$PORTUGUESE_RULE $PORTUGUESE_RELATED_RULE"))
+        // Without `systemPrompt` the lead opens the query, ahead of the full rule; the reminder still closes it.
+        assertEquals(
+            "$PORTUGUESE_LEAD\n\n$PORTUGUESE_RULE $PORTUGUESE_RELATED_RULE\n\n${question.query}\n\n${LanguageDirective.reminder(retry)}",
+            Requests.agentRun(retry, tool(AGENT_RUN, "query"))["query"].asString,
+        )
     }
 
     @Test
@@ -583,3 +632,9 @@ class McpExaBackendTest {
         assertEquals(listOf("2024-04-19T00:00:00.000Z", "2021-03-22T04:35:52.000Z", null, null), items.map { it.publishedDate })
     }
 }
+
+private const val PORTUGUESE_PAGES = "Prefer pages written in Portuguese (português, pt)"
+
+/** A tool whose input schema declares [arguments]. */
+private fun tool(name: String, vararg arguments: String) =
+    McpTool(name, buildJsonObject { putJsonObject("properties") { arguments.forEach { putJsonObject(it) {} } } })

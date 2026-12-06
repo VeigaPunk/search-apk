@@ -1010,6 +1010,22 @@ function qParam(url: URL): string | null {
     return q !== null && q.trim() ? q : null;
 }
 
+// The Web and News Search references declare `search_lang` as this enum.
+const SEARCH_LANGS = [
+    "ar", "eu", "bn", "bg", "ca", "zh-hans", "zh-hant", "hr", "cs", "da", "nl", "en", "en-gb", "et", "fi", "fr",
+    "gl", "de", "el", "gu", "he", "hi", "hu", "is", "it", "ja", "jp", "kn", "ko", "lv", "lt", "ms", "ml", "mr",
+    "nb", "pl", "pt-br", "pt-pt", "pa", "ro", "ru", "sr", "sk", "sl", "es", "sv", "ta", "te", "th", "tr", "uk", "vi",
+];
+
+/** A 422 for a `search_lang` outside the enum, so a bad language mapping fails here as the schema says it does upstream. */
+function searchLangError(url: URL): Response | null {
+    const value = url.searchParams.get("search_lang");
+    if (value === null || SEARCH_LANGS.includes(value)) return null;
+    return validationResponse([
+        { input: value, loc: ["query", "search_lang"], msg: "Input should be a supported search language", type: "enum" },
+    ]);
+}
+
 // ---------------------------------------------------------------------------
 // Route group: /brave-api (https://api.search.brave.com)
 // ---------------------------------------------------------------------------
@@ -1022,6 +1038,11 @@ function handleWebSearch(url: URL, plan: string): Response {
         return validationResponse(
             [{ input: null, loc: ["query", "q"], msg: "Field required", type: "missing" }],
         );
+    }
+    const webLangError = searchLangError(url);
+    if (webLangError !== null) {
+        logRequest("GET", pathname, "brave-web:bad-request");
+        return webLangError;
     }
     const count = parseCount(url, 1, 20, 20);
     if (!count.ok) {
@@ -1081,6 +1102,11 @@ function handleNewsSearch(url: URL, plan: string): Response {
         return validationResponse(
             [{ input: null, loc: ["query", "q"], msg: "Field required", type: "missing" }],
         );
+    }
+    const newsLangError = searchLangError(url);
+    if (newsLangError !== null) {
+        logRequest("GET", pathname, "brave-news:bad-request");
+        return newsLangError;
     }
     const count = parseCount(url, 1, 50, 20);
     if (!count.ok) {
@@ -1200,6 +1226,18 @@ async function handleChat(req: Request, pathname: string, plan: string): Promise
             },
         ]);
     }
+    const language = body.language;
+    if (language !== undefined && typeof language !== "string") {
+        logRequest("POST", pathname, "brave-answer:bad-request");
+        return validationResponse([
+            {
+                input: language,
+                loc: ["body", "language"],
+                msg: "Input should be a valid string",
+                type: "string_type",
+            },
+        ]);
+    }
 
     const citations = body.enable_citations === true;
     const research = body.enable_research === true;
@@ -1230,7 +1268,8 @@ async function handleChat(req: Request, pathname: string, plan: string): Promise
         return quotaLimitedResponse(plan);
     }
 
-    logRequest("POST", pathname, `brave-answer:${scenario}:${mode}`);
+    // The answer text is fixed English: the label shows which `language` a request asked for.
+    logRequest("POST", pathname, `brave-answer:${scenario}:${mode}${language === undefined ? "" : `:language=${language}`}`);
 
     const short = scenario === "fixture:short";
     const template = short ? SHORT_ANSWER : LONG_ANSWER;

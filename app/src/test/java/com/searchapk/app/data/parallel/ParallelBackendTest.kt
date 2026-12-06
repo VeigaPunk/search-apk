@@ -15,6 +15,11 @@ import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Session
 import com.searchapk.app.core.Source
 import com.searchapk.app.core.Turn
+import com.searchapk.app.data.language.LanguageDirective
+import com.searchapk.app.data.language.PORTUGUESE
+import com.searchapk.app.data.language.PORTUGUESE_LEAD
+import com.searchapk.app.data.language.PORTUGUESE_RELATED_RULE
+import com.searchapk.app.data.language.PORTUGUESE_RULE
 import java.io.IOException
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -264,6 +269,20 @@ class ParallelBackendTest {
     }
 
     @Test
+    fun secondAttemptOpensTheInstructionsWithTheLanguageToo() = runTest {
+        server.enqueue(sseResponse(answerStream("ok")))
+        server.enqueue(errorResponse(500))
+
+        backend().ask(askRequest().copy(languageRetry = true)).toList()
+
+        val instructions = server.takeRequest().bodyJson().getString("instructions")
+        assertTrue(instructions.startsWith("$PORTUGUESE_LEAD Answer in clear Markdown."))
+        assertTrue(instructions.endsWith(PORTUGUESE_RULE))
+        // Once in the lead and once in the closing rule: the first attempt's opening sentence is not sent as well.
+        assertEquals(2, instructions.split(PORTUGUESE_NAME).size - 1)
+    }
+
+    @Test
     fun answerRequestCarriesModeEffortAndInstructions() = runTest {
         val expected = linkedMapOf(
             SearchMode.FAST to "low",
@@ -285,11 +304,16 @@ class ParallelBackendTest {
             assertEquals("parallel", body.getString("model"))
             assertEquals(effort, body.getJSONObject("reasoning").getString("effort"))
             assertTrue(body.getBoolean("stream"))
-            assertEquals("What is Parallel?", body.getString("input"))
+            assertEquals(setOf("model", "input", "instructions", "reasoning", "stream"), body.keys().asSequence().toSet())
+            assertNull(recorded.headers["Accept-Language"])
+            assertEquals("What is Parallel?\n\n${reminder()}", body.getString("input"))
             val instructions = body.getString("instructions")
-            assertTrue(instructions.startsWith("Answer in clear Markdown."))
+            val opening = instructions.substringBefore(" Answer in clear Markdown.")
+            assertTrue(opening.contains(PORTUGUESE_NAME))
+            assertFalse(opening.startsWith("Important"))
+            assertEquals(2, instructions.split(PORTUGUESE_NAME).size - 1)
             assertTrue(instructions.contains("citations are attached separately."))
-            assertTrue(instructions.endsWith(com.searchapk.app.data.AnswerLanguage.RULE))
+            assertTrue(instructions.endsWith(PORTUGUESE_RULE))
             if (mode == SearchMode.RESEARCH) {
                 assertTrue(instructions.contains("Write an in-depth report:"))
             } else {
@@ -357,7 +381,7 @@ class ParallelBackendTest {
         assertTrue(contents[3].endsWith("…"))
         assertFalse(contents[3].contains("["))
         assertEquals("$literal\nSources", contents[5])
-        assertEquals("What next?", contents[6])
+        assertEquals("What next?\n\n${reminder()}", contents[6])
         server.takeRequest()
     }
 
@@ -373,11 +397,41 @@ class ParallelBackendTest {
 
         backend().ask(askRequest(query = "What next?", history = history)).toList()
 
-        val input = server.takeRequest().bodyJson().getJSONArray("input")
+        val body = server.takeRequest().bodyJson()
+        val input = body.getJSONArray("input")
         assertEquals(3, input.length())
         assertEquals("y".repeat(8_000), input.getJSONObject(0).getString("content"))
         assertEquals("z".repeat(8_000), input.getJSONObject(1).getString("content"))
-        assertEquals("What next?", input.getJSONObject(2).getString("content"))
+        assertEquals("What next?\n\n${reminder()}", input.getJSONObject(2).getString("content"))
+        assertTrue(requestLength(body) <= 20_000)
+        server.takeRequest()
+    }
+
+    @Test
+    fun languageReminderCountsAgainstTheRequestBudget() = runTest {
+        server.enqueue(sseResponse(answerStream("ok")))
+        server.enqueue(errorResponse(500))
+        backend().ask(askRequest(query = "What next?")).toList()
+        val withoutHistory = requestLength(server.takeRequest().bodyJson())
+        server.takeRequest()
+
+        // Fills the request to exactly 20,000 characters, which the reminder must have been counted in.
+        val fits = turn(1, "x".repeat(20_000 - withoutHistory), "")
+        server.enqueue(sseResponse(answerStream("ok")))
+        server.enqueue(errorResponse(500))
+        backend().ask(askRequest(query = "What next?", history = listOf(fits))).toList()
+        val full = server.takeRequest().bodyJson()
+        assertEquals(2, full.getJSONArray("input").length())
+        assertEquals(20_000, requestLength(full))
+        server.takeRequest()
+
+        val tooLong = turn(1, "x".repeat(20_000 - withoutHistory + 1), "")
+        server.enqueue(sseResponse(answerStream("ok")))
+        server.enqueue(errorResponse(500))
+        backend().ask(askRequest(query = "What next?", history = listOf(tooLong))).toList()
+        val input = server.takeRequest().bodyJson().getJSONArray("input")
+        assertEquals(1, input.length())
+        assertEquals("What next?\n\n${reminder()}", input.getJSONObject(0).getString("content"))
         server.takeRequest()
     }
 
@@ -402,7 +456,7 @@ class ParallelBackendTest {
                 "user" to "old question",
                 "user" to "parallel question",
                 "assistant" to "parallel answer",
-                "user" to "What next?",
+                "user" to "What next?\n\n${reminder()}",
             ),
             messages,
         )
@@ -753,8 +807,9 @@ class ParallelBackendTest {
         assertEquals("parallel", body.getString("model"))
         assertEquals("low", body.getJSONObject("reasoning").getString("effort"))
         assertFalse(body.has("stream"))
-        assertTrue(body.getString("input").contains("Question: What is Parallel?"))
-        assertTrue(body.getString("input").contains(com.searchapk.app.data.AnswerLanguage.RELATED_RULE))
+        assertEquals(setOf("model", "reasoning", "instructions", "input", "text"), body.keys().asSequence().toSet())
+        assertEquals("What is Parallel?", body.getString("input"))
+        assertTrue(body.getString("instructions").endsWith(PORTUGUESE_RELATED_RULE))
         val format = body.getJSONObject("text").getJSONObject("format")
         assertEquals("json_schema", format.getString("type"))
         assertEquals("follow_up_questions", format.getString("name"))
@@ -762,7 +817,9 @@ class ParallelBackendTest {
         assertEquals("object", schema.getString("type"))
         val questions = schema.getJSONObject("properties").getJSONObject("questions")
         assertEquals("array", questions.getString("type"))
+        assertTrue(questions.getString("description").contains(PORTUGUESE_NAME))
         assertEquals("string", questions.getJSONObject("items").getString("type"))
+        assertTrue(questions.getJSONObject("items").getString("description").contains(PORTUGUESE_NAME))
         assertEquals(1, schema.getJSONArray("required").length())
         assertEquals("questions", schema.getJSONArray("required").getString(0))
         assertFalse(schema.getBoolean("additionalProperties"))
@@ -943,7 +1000,23 @@ class ParallelBackendTest {
         mode: SearchMode = SearchMode.SEARCH,
         focus: Focus = Focus.WEB,
         history: List<Turn> = emptyList(),
-    ) = AskRequest(query, history, mode, focus, Provider.PARALLEL)
+    ) = AskRequest(query, history, mode, focus, Provider.PARALLEL, PORTUGUESE)
+
+    /** How [PORTUGUESE] is named to a provider. */
+    private val PORTUGUESE_NAME = "Portuguese (português, pt)"
+
+    private fun reminder(): String = LanguageDirective.reminder(askRequest())
+
+    /** Characters Parallel counts against its 20,000 limit: `instructions` plus every `input` message. */
+    private fun requestLength(body: JSONObject): Int {
+        val input = body.get("input")
+        val inputLength = if (input is JSONArray) {
+            (0 until input.length()).sumOf { input.getJSONObject(it).getString("content").length }
+        } else {
+            (input as String).length
+        }
+        return body.getString("instructions").length + inputLength
+    }
 
     private fun turn(index: Int, query: String, answer: String, provider: Provider? = Provider.PARALLEL) = Turn(
         id = "turn-$index",

@@ -1,6 +1,7 @@
 package com.searchapk.app.data.threads
 
 import com.searchapk.app.core.AnswerEvent
+import com.searchapk.app.core.AnswerLanguage
 import com.searchapk.app.core.AskRequest
 import com.searchapk.app.core.SearchBackend
 import com.searchapk.app.core.SearchException
@@ -40,6 +41,9 @@ import kotlinx.coroutines.withContext
  * writer persists the buffer at most every [flushIntervalMs], so a stream of tiny text deltas
  * costs ~12 state updates per second while no text is lost: the final state is always written
  * when the turn ends (COMPLETE, FAILED or STOPPED).
+ *
+ * [answerLanguage] resolves, once per ask and before the backend is called, the language the
+ * answer should be written in from the question and the thread's earlier turns.
  */
 class ThreadEngineImpl internal constructor(
     private val threads: ThreadRepository,
@@ -47,6 +51,7 @@ class ThreadEngineImpl internal constructor(
     private val scope: CoroutineScope,
     /** The provider new questions go to; null when nobody is signed in. */
     private val activeProvider: suspend () -> Provider?,
+    private val answerLanguage: suspend (query: String, history: List<Turn>) -> AnswerLanguage,
     private val clock: () -> Long,
     private val flushIntervalMs: Long,
 ) : ThreadEngine {
@@ -56,7 +61,8 @@ class ThreadEngineImpl internal constructor(
         backend: SearchBackend,
         appScope: CoroutineScope,
         activeProvider: suspend () -> Provider?,
-    ) : this(threads, backend, appScope, activeProvider, System::currentTimeMillis, FLUSH_INTERVAL_MS)
+        answerLanguage: suspend (query: String, history: List<Turn>) -> AnswerLanguage,
+    ) : this(threads, backend, appScope, activeProvider, answerLanguage, System::currentTimeMillis, FLUSH_INTERVAL_MS)
 
     private val jobs = ConcurrentHashMap<String, Job>()
 
@@ -175,7 +181,8 @@ class ThreadEngineImpl internal constructor(
                             delay(flushIntervalMs)
                         }
                     }
-                    backend.ask(AskRequest(turn.query, history, turn.mode, turn.focus, turn.provider)).collect(buffer::apply)
+                    val request = AskRequest(turn.query, history, turn.mode, turn.focus, turn.provider, answerLanguage(turn.query, history))
+                    backend.ask(request).collect(buffer::apply)
                     writer.cancel()
                     deletion.cancel()
                 }

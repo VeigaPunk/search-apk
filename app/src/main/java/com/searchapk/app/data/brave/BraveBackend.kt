@@ -12,8 +12,8 @@ import com.searchapk.app.core.SearchBackend
 import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Source
-import com.searchapk.app.data.AnswerLanguage
 import com.searchapk.app.data.historyFor
+import com.searchapk.app.data.language.LanguageDirective
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
@@ -23,6 +23,7 @@ import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -64,12 +65,16 @@ import okio.BufferedSource
  * A key whose plan refuses Answers is remembered in [answersRefused], so later questions from that key
  * go straight to web search. A 422 with `SUBSCRIPTION_TOKEN_INVALID` is retried once, and only when a
  * refreshed credential gives a different key.
+ *
+ * An answer language is a bare language code. Where Brave only lists regional forms of it (Portuguese,
+ * Chinese), [deviceLocale] picks the form when the device is set to that language.
  */
 class BraveBackend(
     private val http: OkHttpClient,
     private val json: Json,
     private val auth: AuthRepository,
     private val baseUrl: String = "https://api.search.brave.com",
+    private val deviceLocale: () -> Locale = Locale::getDefault,
 ) : SearchBackend {
 
     /** Research answers can stream for minutes, so the SSE calls must not inherit the shared read timeout. */
@@ -123,27 +128,44 @@ class BraveBackend(
         }
     }
 
+    /**
+     * Brave documents no list of values for `language`, so a code it rejects must not cost the answer:
+     * a 422 for a request that carried the field is asked once more without it, and the message's last
+     * line then names the language. The rejection is an HTTP status, so nothing of it was emitted.
+     */
     private suspend fun ProducerScope<AnswerEvent>.answer(key: String, request: AskRequest) {
+        val language = answerLanguage(request)
+        try {
+            answer(key, request, language)
+        } catch (_: LanguageRefusalSignal) {
+            // Raised only for a request with the field, so this attempt cannot raise it again.
+            answer(key, request, language = null)
+        }
+    }
+
+    private suspend fun ProducerScope<AnswerEvent>.answer(key: String, request: AskRequest, language: String?) {
         val state = AnswerState(AnswerStreamParser(json))
         val httpRequest = Request.Builder()
             .url(baseUrl.trimEnd('/') + ANSWERS_PATH)
             .header(SUBSCRIPTION_HEADER, key)
             .header("Accept", ACCEPT_SSE)
-            .post(answerBody(request).toString().toRequestBody(JSON_MEDIA_TYPE))
+            .post(answerBody(request, language).toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
         withResponse(streamingHttp, httpRequest) { response ->
-            if (!response.isSuccessful) throwChatFailure(response)
+            if (!response.isSuccessful) throwChatFailure(response, languageSent = language != null)
             consumeSse(response.body.source()) { payload -> handlePayload(payload, state) }
         }
         for (piece in state.parser.finish()) handlePiece(piece, state)
         if (state.blindspots.isNotEmpty()) {
-            val prefix = if (state.textSeen) "\n\n## Knowledge gaps\n\n" else "## Knowledge gaps\n\n"
+            // A heading in the answer's language, or a bare rule: an English heading would sit inside every other answer.
+            val heading = appText(request.language.code)?.let { "## ${it.knowledgeGaps}" } ?: "---"
+            val prefix = if (state.textSeen) "\n\n$heading\n\n" else "$heading\n\n"
             send(AnswerEvent.TextDelta(prefix + state.blindspots.joinToString("\n\n")))
         }
         if (!state.textSeen) throw SearchException(SearchException.Kind.SERVER, "Brave Search didn't return an answer. Try again.")
     }
 
-    private fun answerBody(request: AskRequest): JsonObject = buildJsonObject {
+    private fun answerBody(request: AskRequest, language: String?): JsonObject = buildJsonObject {
         put("model", MODEL)
         put("stream", true)
         put("messages", buildJsonArray {
@@ -152,6 +174,7 @@ class BraveBackend(
                 put("content", answerMessage(request))
             })
         })
+        language?.let { put("language", it) }
         when (request.mode) {
             SearchMode.RESEARCH -> put("enable_research", true)
             SearchMode.FAST -> {
@@ -180,10 +203,40 @@ class BraveBackend(
             Focus.SOCIAL -> "Prefer discussions on Reddit, X, Hacker News and forums."
             Focus.CODE -> "Prefer official documentation, GitHub and Stack Overflow."
         }
-        // Brave supports exactly one user message, not a system message: the rule belongs after
-        // the question and focus preference. There is no separate related-question request.
-        return listOfNotNull(query, preference, AnswerLanguage.RULE).joinToString("\n\n")
+        // Brave takes exactly one user message, not a system message, and reads it to pick the answer
+        // language when `language` is not sent. The question is therefore followed by one short line
+        // naming the language, not the full rule: that much English outweighs a short question.
+        // There is no separate related-question request.
+        return listOfNotNull(LanguageDirective.lead(request), query, preference, LanguageDirective.reminder(request)).joinToString("\n\n")
     }
+
+    /**
+     * `language` for the Answers call: Brave then writes in it instead of detecting a language from the
+     * message. Null for a language Brave does not list, and when the question names a language, which
+     * may be the one to answer in and which the field would overrule; the message's last line covers both.
+     */
+    private fun answerLanguage(request: AskRequest): String? =
+        request.language.code.takeIf { !request.language.namesLanguage && it in ANSWER_LANGUAGES }
+
+    /** `search_lang` value for an answer-language [code]; null when Brave's enum has none for it. */
+    private fun searchLang(code: String): String? = when (code) {
+        "pt" -> if (deviceVariant(code)?.country == "PT") "pt-pt" else "pt-br"
+        "zh" -> if (traditionalChinese()) "zh-hant" else "zh-hans"
+        "no", "nn" -> "nb"
+        else -> code.takeIf { it in SEARCH_LANGS }
+    }
+
+    /** The device locale when [code] is its language. */
+    private fun deviceVariant(code: String): Locale? = deviceLocale().takeIf { it.language == code }
+
+    private fun traditionalChinese(): Boolean {
+        val locale = deviceVariant("zh") ?: return false
+        return if (locale.script.isEmpty()) locale.country in TRADITIONAL_CHINESE_REGIONS else locale.script == "Hant"
+    }
+
+    /** What the app itself writes into an answer, in the language of [code]; null when it has no translation. */
+    private fun appText(code: String): AppText? =
+        APP_TEXT[if (code == "zh" && traditionalChinese()) "zh-hant" else code]
 
     private suspend fun ProducerScope<AnswerEvent>.handlePayload(payload: String, state: AnswerState) {
         if (payload.isBlank() || payload == DONE) return
@@ -236,43 +289,53 @@ class BraveBackend(
             .addQueryParameter("count", FALLBACK_RESULTS.toString())
             .addQueryParameter("text_decorations", "false")
             .addQueryParameter("result_filter", "web")
+            .apply { searchLang(request.language.code)?.let { addQueryParameter("search_lang", it) } }
             .build()
         val results = withResponse(http, getRequest(url, key)) { response ->
             if (!response.isSuccessful) throwHttpFailure(response, FALLBACK_PLAN_REFUSAL_MESSAGE)
             parseWebSources(response.body.string())
         }
         if (results.isNotEmpty()) send(AnswerEvent.Sources(results))
-        send(AnswerEvent.TextDelta(fallbackText(results, withNotice = !noticeShown(request))))
+        // The app's own listing, not a model's answer: asking again would return it unchanged.
+        send(AnswerEvent.TextDelta(fallbackText(results, request.language.code, withNotice = !noticeShown(request)), appWritten = true))
     }
 
     /**
      * Whether an earlier turn of the thread is a Brave digest, which carried the notice already. A turn
-     * stored before turns recorded their provider counts too: only this backend writes the notice.
+     * stored before turns recorded their provider counts too: only this backend writes the notice. The
+     * notice comes in the answer's language, so every translation of it counts.
      */
     private fun noticeShown(request: AskRequest): Boolean = request.history.any { turn ->
-        (turn.provider == Provider.BRAVE || turn.provider == null) && turn.answer.trimStart().startsWith(FALLBACK_INTRO)
+        (turn.provider == Provider.BRAVE || turn.provider == null) &&
+            INTRO_TEXTS.any { turn.answer.trimStart().startsWith(it) }
     }
 
     /**
      * The digest: the notice that explains it, unless [withNotice] is false because the thread showed it
      * already, then one line per result. Later digests thus start with what was found, which is also
-     * what the Library shows as the thread's preview.
+     * what the Library shows as the thread's preview. The notice is in the answer's language when the
+     * app has a translation; without one the English notice opens the first digest, and a later one
+     * starts straight with the results.
      */
-    private fun fallbackText(results: List<Source>, withNotice: Boolean): String {
-        val body = if (results.isEmpty()) {
-            FALLBACK_NO_RESULTS
-        } else {
-            results.mapIndexed { index, source ->
-                val number = index + 1
-                val title = plainDigestText(source.title).ifEmpty { plainDigestText(readableTitle(source.url)) }
-                buildString {
-                    append(number).append(". **").append(title).append("**")
-                    source.snippet?.let(::plainDigestText)?.takeIf { it.isNotEmpty() }?.let { append(" — ").append(it) }
-                    append(" [").append(number).append(']')
-                }
-            }.joinToString("\n")
+    private fun fallbackText(results: List<Source>, code: String, withNotice: Boolean): String {
+        val text = appText(code)
+        if (results.isEmpty()) {
+            // Without results the sentences are the whole answer, so a language without a translation gets the English ones.
+            val sentences = text ?: ENGLISH_TEXT
+            return if (withNotice) "${sentences.fallbackIntro}\n\n${sentences.fallbackNoResults}" else sentences.fallbackNoResults
         }
-        return if (withNotice) "$FALLBACK_INTRO\n\n$body" else body
+        val listing = results.mapIndexed { index, source ->
+            val number = index + 1
+            val title = plainDigestText(source.title).ifEmpty { plainDigestText(readableTitle(source.url)) }
+            buildString {
+                append(number).append(". **").append(title).append("**")
+                source.snippet?.let(::plainDigestText)?.takeIf { it.isNotEmpty() }?.let { append(" — ").append(it) }
+                append(" [").append(number).append(']')
+            }
+        }.joinToString("\n")
+        // The listing reads the same in any language, so without a translation it stands alone.
+        val intro = text?.fallbackIntro
+        return if (withNotice && intro != null) "$intro\n\n$listing" else listing
     }
 
     /**
@@ -371,12 +434,21 @@ class BraveBackend(
         .get()
         .build()
 
-    /** Maps a non-2xx chat response; plan refusal is signalled so [ask] can fall back to web search. */
-    private fun throwChatFailure(response: Response): Nothing {
+    /**
+     * Maps a non-2xx chat response; plan refusal is signalled so [ask] can fall back to web search, and
+     * a request Brave could not process while it carried `language` so [answer] can ask without it.
+     */
+    private fun throwChatFailure(response: Response, languageSent: Boolean): Nothing {
         throw when (val kind = classify(braveError(response.body.string()), response.code)) {
             ErrorKind.InvalidKey -> InvalidKeySignal()
             ErrorKind.PlanRefusal -> PlanRefusalSignal()
-            is ErrorKind.Failure -> kind.exception
+            is ErrorKind.Failure ->
+                // Brave also answers 422 for a rejected key and can name a quota in the body: those are not about the field.
+                if (languageSent && response.code == 422 && kind.exception.kind == SearchException.Kind.UNKNOWN) {
+                    LanguageRefusalSignal()
+                } else {
+                    kind.exception
+                }
         }
     }
 
@@ -648,6 +720,9 @@ class BraveBackend(
     /** Internal marker for a plan refusal on the Answers endpoint. */
     private class PlanRefusalSignal : Exception()
 
+    /** Internal marker for a 422 on an Answers request that carried `language`; only [answer] handles it. */
+    private class LanguageRefusalSignal : Exception()
+
     private data class BraveError(val status: Int?, val code: String?, val detail: String?)
 
     private sealed interface ErrorKind {
@@ -698,9 +773,113 @@ class BraveBackend(
         const val SERVER_MESSAGE = "Brave Search had a server error. Try again in a moment."
         const val UNREADABLE_MESSAGE = "Brave Search sent a reply the app couldn't read. Try again."
         const val UNKNOWN_MESSAGE = "Something went wrong talking to Brave Search."
-        const val FALLBACK_INTRO =
-            "Your Brave Search API key's plan doesn't include Answers, so here are the top search results instead."
-        const val FALLBACK_NO_RESULTS = "Brave Search found no results for this question."
+
+        /**
+         * Languages Brave's `search_lang` enum lists under the code the app resolves. Portuguese and
+         * Chinese are in it in regional forms only and Norwegian as `nb`: see [searchLang].
+         */
+        val SEARCH_LANGS = setOf(
+            "ar", "eu", "bn", "bg", "ca", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "gl", "de", "el",
+            "gu", "he", "hi", "hu", "is", "it", "ja", "kn", "ko", "lv", "lt", "ms", "ml", "mr", "nb", "pl",
+            "pa", "ro", "ru", "sr", "sk", "sl", "es", "sv", "ta", "te", "th", "tr", "uk", "vi",
+        )
+
+        /**
+         * Codes sent as the Answers `language`. Brave documents a two-letter code there and no list of
+         * values, so these are the languages of its search enums: [SEARCH_LANGS], Portuguese, Chinese,
+         * and Norwegian also as the `no` of `ui_lang`.
+         */
+        val ANSWER_LANGUAGES = SEARCH_LANGS + setOf("pt", "zh", "no")
+        val TRADITIONAL_CHINESE_REGIONS = setOf("TW", "HK", "MO")
+
+        val ENGLISH_TEXT = AppText(
+            knowledgeGaps = "Knowledge gaps",
+            fallbackIntro = "Your Brave Search API key's plan doesn't include Answers, so here are the top search results instead.",
+            fallbackNoResults = "Brave Search found no results for this question.",
+        )
+
+        /** By answer-language code; "zh" is Simplified Chinese. "Answers" is Brave's product name. */
+        val APP_TEXT: Map<String, AppText> = mapOf(
+            "en" to ENGLISH_TEXT,
+            "es" to AppText(
+                "Lagunas de conocimiento",
+                "El plan de tu clave de API de Brave Search no incluye Answers, así que aquí tienes los principales resultados de búsqueda.",
+                "Brave Search no encontró resultados para esta pregunta.",
+            ),
+            "pt" to AppText(
+                "Lacunas de conhecimento",
+                "O plano da sua chave de API do Brave Search não inclui o Answers, por isso aqui estão os principais resultados de pesquisa.",
+                "O Brave Search não encontrou resultados para esta pergunta.",
+            ),
+            "fr" to AppText(
+                "Lacunes de connaissances",
+                "Le forfait de votre clé API Brave Search n'inclut pas Answers ; voici donc les principaux résultats de recherche.",
+                "Brave Search n'a trouvé aucun résultat pour cette question.",
+            ),
+            "de" to AppText(
+                "Wissenslücken",
+                "Der Tarif Ihres Brave-Search-API-Schlüssels umfasst Answers nicht, daher sehen Sie hier stattdessen die besten Suchergebnisse.",
+                "Brave Search hat zu dieser Frage keine Ergebnisse gefunden.",
+            ),
+            "it" to AppText(
+                "Lacune di conoscenza",
+                "Il piano della tua chiave API di Brave Search non include Answers, quindi ecco i principali risultati di ricerca.",
+                "Brave Search non ha trovato risultati per questa domanda.",
+            ),
+            "nl" to AppText(
+                "Kennishiaten",
+                "Het abonnement van je Brave Search API-sleutel bevat geen Answers, dus hier zijn de beste zoekresultaten.",
+                "Brave Search heeft geen resultaten gevonden voor deze vraag.",
+            ),
+            "pl" to AppText(
+                "Luki w wiedzy",
+                "Plan Twojego klucza API Brave Search nie obejmuje Answers, dlatego poniżej znajdują się najlepsze wyniki wyszukiwania.",
+                "Brave Search nie znalazł wyników dla tego pytania.",
+            ),
+            "ru" to AppText(
+                "Пробелы в знаниях",
+                "Тариф вашего ключа API Brave Search не включает Answers, поэтому вот лучшие результаты поиска.",
+                "Brave Search не нашёл результатов по этому вопросу.",
+            ),
+            "tr" to AppText(
+                "Bilgi boşlukları",
+                "Brave Search API anahtarınızın planı Answers'ı içermiyor; bunun yerine en iyi arama sonuçları aşağıda.",
+                "Brave Search bu soru için sonuç bulamadı.",
+            ),
+            "ar" to AppText(
+                "فجوات معرفية",
+                "خطة مفتاح Brave Search API الخاص بك لا تتضمن Answers، لذا إليك أهم نتائج البحث بدلاً من ذلك.",
+                "لم يعثر Brave Search على نتائج لهذا السؤال.",
+            ),
+            "hi" to AppText(
+                "जानकारी की कमियाँ",
+                "आपकी Brave Search API कुंजी के प्लान में Answers शामिल नहीं है, इसलिए इसके बजाय शीर्ष खोज परिणाम यहाँ दिए गए हैं।",
+                "Brave Search को इस प्रश्न के लिए कोई परिणाम नहीं मिला।",
+            ),
+            "ja" to AppText(
+                "不明な点",
+                "お使いの Brave Search API キーのプランには Answers が含まれていないため、代わりに上位の検索結果を表示します。",
+                "Brave Search では、この質問に対する結果が見つかりませんでした。",
+            ),
+            "ko" to AppText(
+                "확인되지 않은 부분",
+                "사용 중인 Brave Search API 키의 요금제에 Answers가 포함되어 있지 않아 대신 상위 검색 결과를 표시합니다.",
+                "Brave Search에서 이 질문에 대한 결과를 찾지 못했습니다.",
+            ),
+            "zh" to AppText(
+                "知识空白",
+                "你的 Brave Search API 密钥所属套餐不包含 Answers，因此改为显示排名靠前的搜索结果。",
+                "Brave Search 未找到与此问题相关的结果。",
+            ),
+            "zh-hant" to AppText(
+                "知識空白",
+                "你的 Brave Search API 金鑰所屬方案不包含 Answers，因此改為顯示排名最前的搜尋結果。",
+                "Brave Search 找不到與此問題相關的結果。",
+            ),
+        )
+
+        /** Every translation of the notice, for [noticeShown]. */
+        val INTRO_TEXTS: List<String> = APP_TEXT.values.map { it.fallbackIntro }.distinct()
         const val FALLBACK_PLAN_REFUSAL_MESSAGE =
             "Your Brave Search API key's plan includes neither Answers nor web search. Use a key from a plan that includes them."
         const val STREAM_PLAN_REFUSAL_MESSAGE =
@@ -796,3 +975,6 @@ private fun JsonObject.string(name: String): String? =
 
 private fun JsonObject.nonBlank(name: String): String? =
     string(name)?.trim()?.takeIf { it.isNotEmpty() }
+
+/** Text the app itself writes into an answer, in one language. */
+private class AppText(val knowledgeGaps: String, val fallbackIntro: String, val fallbackNoResults: String)

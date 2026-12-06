@@ -1,6 +1,7 @@
 package com.searchapk.app
 
 import android.content.Context
+import android.os.LocaleList
 import android.util.Log
 import com.searchapk.app.core.AuthRepository
 import com.searchapk.app.core.AuthState
@@ -8,6 +9,10 @@ import com.searchapk.app.core.SearchBackend
 import com.searchapk.app.core.SettingsRepository
 import com.searchapk.app.core.ThreadEngine
 import com.searchapk.app.core.ThreadRepository
+import com.searchapk.app.data.language.AnswerLanguageResolver
+import com.searchapk.app.data.language.LanguageGuardBackend
+import com.searchapk.app.data.language.LanguageReader
+import com.searchapk.app.data.language.MlKitLanguageDetector
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -52,17 +57,28 @@ class AppContainer(context: Context) {
         appScope,
         isTrustedEndpoint = BuildHooks::isTrustedEndpoint,
     )
-    val backend: SearchBackend = com.searchapk.app.data.RoutingBackend(
-        auth,
-        exaApi = com.searchapk.app.data.exa.api.ApiExaBackend(providerHttp, json, auth),
-        exaMcp = com.searchapk.app.data.exa.mcp.McpExaBackend(providerHttp, json, auth),
-        parallel = com.searchapk.app.data.parallel.ParallelBackend(providerHttp, json, auth),
-        brave = com.searchapk.app.data.brave.BraveBackend(providerHttp, json, auth),
+    private val languageReader = LanguageReader(MlKitLanguageDetector())
+
+    /** Every provider's answers pass the language check, whichever route [com.searchapk.app.data.RoutingBackend] picks. */
+    val backend: SearchBackend = LanguageGuardBackend(
+        com.searchapk.app.data.RoutingBackend(
+            auth,
+            exaApi = com.searchapk.app.data.exa.api.ApiExaBackend(providerHttp, json, auth),
+            exaMcp = com.searchapk.app.data.exa.mcp.McpExaBackend(providerHttp, json, auth),
+            parallel = com.searchapk.app.data.parallel.ParallelBackend(providerHttp, json, auth),
+            brave = com.searchapk.app.data.brave.BraveBackend(providerHttp, json, auth),
+        ),
+        languageReader,
     )
     val threads: ThreadRepository = com.searchapk.app.data.threads.ThreadRepositoryImpl(context, json, settings, appScope)
-    val engine: ThreadEngine = com.searchapk.app.data.threads.ThreadEngineImpl(threads, backend, appScope) {
-        (auth.state.first { it != AuthState.Loading } as? AuthState.SignedIn)?.session?.provider
-    }
+    val engine: ThreadEngine = com.searchapk.app.data.threads.ThreadEngineImpl(
+        threads,
+        backend,
+        appScope,
+        { (auth.state.first { it != AuthState.Loading } as? AuthState.SignedIn)?.session?.provider },
+        // Read per ask: the user's languages, the app's own first, can change while the app runs.
+        AnswerLanguageResolver(languageReader) { LocaleList.getAdjustedDefault().toLanguageTags().split(',') }::resolve,
+    )
 }
 
 internal fun OkHttpClient.forProviderRequests(): OkHttpClient =

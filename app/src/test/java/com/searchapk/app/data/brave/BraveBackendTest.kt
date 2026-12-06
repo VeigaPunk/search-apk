@@ -3,6 +3,7 @@ package com.searchapk.app.data.brave
 import android.app.Activity
 import app.cash.turbine.test
 import com.searchapk.app.core.AnswerEvent
+import com.searchapk.app.core.AnswerLanguage
 import com.searchapk.app.core.AskRequest
 import com.searchapk.app.core.AuthRepository
 import com.searchapk.app.core.AuthState
@@ -15,8 +16,14 @@ import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Session
 import com.searchapk.app.core.Source
 import com.searchapk.app.core.Turn
+import com.searchapk.app.data.language.LanguageDirective
+import com.searchapk.app.data.language.PORTUGUESE
+import com.searchapk.app.data.language.PORTUGUESE_LEAD
+import com.searchapk.app.data.language.PORTUGUESE_RULE
+import com.searchapk.app.data.language.answerIn
 import com.searchapk.app.ui.thread.Citations
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
@@ -115,8 +122,43 @@ class BraveBackendTest {
         assertEquals(1, messages.length())
         val message = messages.getJSONObject(0)
         assertEquals("user", message.getString("role"))
-        assertEquals("What is Brave?\n\n${com.searchapk.app.data.AnswerLanguage.RULE}", message.getString("content"))
+        // One short line names the language after the question; the field carries it as well.
+        assertEquals("What is Brave?\n\n${reminder()}", message.getString("content"))
+        assertEquals("pt", body.getString("language"))
+        assertFalse(body.has("country"))
         assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun secondAttemptOpensWithTheLanguageToo() = runTest {
+        server.enqueue(sseResponse(sseData(textChunk("ok"))))
+
+        backend().ask(askRequest().copy(languageRetry = true)).toList()
+
+        val body = server.takeRequest().bodyJson()
+        val content = body.getJSONArray("messages").getJSONObject(0).getString("content")
+        assertEquals("$PORTUGUESE_LEAD\n\nWhat is Brave?\n\n${reminder()}", content)
+        assertEquals("pt", body.getString("language"))
+    }
+
+    @Test
+    fun languageFieldIsWithheldWhenTheQuestionNamesALanguageOrBraveDoesNotListIt() = runTest {
+        // "responda em inglês": the answer may be wanted in another language than the question's.
+        val named = PORTUGUESE.copy(namesLanguage = true)
+        // Indonesian is in none of Brave's language lists.
+        val unlisted = answerIn("id")
+        for (language in listOf(named, unlisted)) {
+            for (mode in listOf(SearchMode.SEARCH, SearchMode.RESEARCH)) {
+                server.enqueue(sseResponse(sseData(textChunk("ok"))))
+
+                backend().ask(askRequest(mode = mode, language = language)).toList()
+
+                val body = server.takeRequest().bodyJson()
+                assertFalse(body.has("language"))
+                val content = body.getJSONArray("messages").getJSONObject(0).getString("content")
+                assertEquals("What is Brave?\n\n${reminder(language)}", content)
+            }
+        }
     }
 
     @Test
@@ -141,6 +183,7 @@ class BraveBackendTest {
                 size,
                 body.getJSONObject("web_search_options").getString("search_context_size"),
             )
+            assertEquals("pt", body.getString("language"))
         }
 
         server.enqueue(sseResponse(sseData(textChunk("ok"))))
@@ -153,6 +196,7 @@ class BraveBackendTest {
         assertTrue(research.getBoolean("enable_research"))
         assertFalse(research.has("enable_citations"))
         assertFalse(research.has("web_search_options"))
+        assertEquals("pt", research.getString("language"))
     }
 
     @Test
@@ -168,13 +212,18 @@ class BraveBackendTest {
             assertEquals(AnswerEvent.TextDelta("ok"), awaitItem())
             awaitComplete()
         }
-        val withHistory = server.takeRequest().bodyJson().getJSONArray("messages")
+        val followUp = server.takeRequest().bodyJson()
+        // A follow-up is asked like a first question: the earlier turns must not pick the language.
+        assertEquals("pt", followUp.getString("language"))
+        val withHistory = followUp.getJSONArray("messages")
         assertEquals(1, withHistory.length())
         val historyMessage = withHistory.getJSONObject(0)
         assertEquals("user", historyMessage.getString("role"))
         val historyContent = historyMessage.getString("content")
         assertTrue(historyContent.contains("earlier question"))
-        assertTrue(historyContent.endsWith("Follow-up question: follow-up\n\n${com.searchapk.app.data.AnswerLanguage.RULE}"))
+        // The line naming the language follows the latest question, after the replayed turns.
+        assertTrue(historyContent.endsWith("Follow-up question: follow-up\n\n${reminder()}"))
+        assertFalse(historyContent.contains(PORTUGUESE_RULE))
 
         backend().ask(askRequest(focus = Focus.NEWS)).test {
             assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
@@ -184,8 +233,10 @@ class BraveBackendTest {
         val newsMessages = server.takeRequest().bodyJson().getJSONArray("messages")
         assertEquals(1, newsMessages.length())
         val newsContent = newsMessages.getJSONObject(0).getString("content")
-        assertTrue(newsContent.startsWith("What is Brave?"))
-        assertTrue(newsContent.contains("Prefer recent reporting from established news outlets."))
+        assertEquals(
+            "What is Brave?\n\nPrefer recent reporting from established news outlets.\n\n${reminder()}",
+            newsContent,
+        )
     }
 
     @Test
@@ -318,18 +369,22 @@ class BraveBackendTest {
             textChunk("<blindspots>Pricing details are sparse.</blindspots>"),
             "[DONE]",
         )
-        server.enqueue(sseResponse(body))
+        // The heading is the app's own text: in the answer language, or a bare rule where it has no translation.
+        val headings = mapOf("pt" to "## Lacunas de conhecimento", "en" to "## Knowledge gaps", "fi" to "---")
+        for ((code, heading) in headings) {
+            server.enqueue(sseResponse(body))
 
-        backend().ask(askRequest(mode = SearchMode.RESEARCH)).test {
-            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
-            assertEquals(AnswerEvent.Status("Searching for “brave search api”"), awaitItem())
-            assertEquals(AnswerEvent.Status("Researching"), awaitItem())
-            assertEquals(AnswerEvent.TextDelta("Brave is a search engine."), awaitItem())
-            assertEquals(
-                AnswerEvent.TextDelta("\n\n## Knowledge gaps\n\nPricing details are sparse."),
-                awaitItem(),
-            )
-            awaitComplete()
+            backend().ask(askRequest(mode = SearchMode.RESEARCH, language = answerIn(code))).test {
+                assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+                assertEquals(AnswerEvent.Status("Searching for “brave search api”"), awaitItem())
+                assertEquals(AnswerEvent.Status("Researching"), awaitItem())
+                assertEquals(AnswerEvent.TextDelta("Brave is a search engine."), awaitItem())
+                assertEquals(
+                    AnswerEvent.TextDelta("\n\n$heading\n\nPricing details are sparse."),
+                    awaitItem(),
+                )
+                awaitComplete()
+            }
         }
     }
 
@@ -352,10 +407,12 @@ class BraveBackendTest {
             assertEquals("2026-11-20T08:00:00.000Z", sources.sources[0].publishedDate)
             assertEquals("Brave is & fast", sources.sources[0].snippet)
             val text = awaitItem() as AnswerEvent.TextDelta
+            // The app wrote this listing: its language is no reason to ask again.
+            assertTrue(text.appWritten)
             assertTrue(
                 text.text.startsWith(
-                    "Your Brave Search API key's plan doesn't include Answers, " +
-                        "so here are the top search results instead.",
+                    "O plano da sua chave de API do Brave Search não inclui o Answers, " +
+                        "por isso aqui estão os principais resultados de pesquisa.\n\n1. **",
                 ),
             )
             assertTrue(text.text.contains("1. **"))
@@ -374,6 +431,8 @@ class BraveBackendTest {
         assertEquals("10", web.url.queryParameter("count"))
         assertEquals("false", web.url.queryParameter("text_decorations"))
         assertEquals("web", web.url.queryParameter("result_filter"))
+        assertEquals("pt-br", web.url.queryParameter("search_lang"))
+        assertNull(web.url.queryParameter("country"))
         assertEquals("test-key", web.headers["X-Subscription-Token"])
         assertEquals(2, server.requestCount)
 
@@ -563,7 +622,7 @@ class BraveBackendTest {
 
     @Test
     fun firstDigestOfAThreadOpensWithTheNotice() = runTest {
-        val (_, alone) = digest(askRequest())
+        val (_, alone) = digest(askRequest(language = answerIn("en")))
 
         assertTrue(alone, alone.startsWith("$digestNotice\n\n1. **Brave search & answers** — Brave is & fast [1]\n"))
 
@@ -575,7 +634,7 @@ class BraveBackendTest {
             turn(3, "parallel question", "$digestNotice\n\nquoted", Provider.PARALLEL),
         )
 
-        val (_, followUp) = digest(askRequest(query = "follow-up", history = history))
+        val (_, followUp) = digest(askRequest(query = "follow-up", history = history, language = answerIn("en")))
 
         assertTrue(followUp, followUp.startsWith("$digestNotice\n\n1. **"))
     }
@@ -584,7 +643,7 @@ class BraveBackendTest {
     fun laterDigestOfAThreadStartsWithTheResults() = runTest {
         val history = listOf(turn(1, "first question", "$digestNotice\n\n1. **Title** — snippet [1]"))
 
-        val (_, later) = digest(askRequest(query = "second question", history = history))
+        val (_, later) = digest(askRequest(query = "second question", history = history, language = answerIn("en")))
 
         assertEquals(
             "1. **Brave search & answers** — Brave is & fast [1]\n2. **Second result** — Another result [2]",
@@ -594,7 +653,7 @@ class BraveBackendTest {
         // A digest stored before turns recorded their provider counts as Brave's.
         val legacy = listOf(turn(1, "first question", "$digestNotice\n\n1. **Title** — snippet [1]", provider = null))
 
-        val (_, empty) = digest(askRequest(query = "second question", history = legacy), webBody())
+        val (_, empty) = digest(askRequest(query = "second question", history = legacy, language = answerIn("en")), webBody())
 
         assertEquals("Brave Search found no results for this question.", empty)
     }
@@ -610,6 +669,39 @@ class BraveBackendTest {
 
         assertTrue(later, later.startsWith("1. **Brave search & answers** — Brave is & fast [1]\n"))
         assertFalse(later, later.contains("plan doesn't include Answers"))
+    }
+
+    @Test
+    fun fallbackListingIsIntroducedInTheAnswerLanguageOrStandsAlone() = runTest {
+        val intro = "Your Brave Search API key's plan doesn't include Answers, so here are the top search results instead."
+        assertTrue(fallback(answerIn("en")).second.startsWith("$intro\n\n1. **Brave search & answers**"))
+        // No translation for Finnish: the listing stands alone rather than under an English sentence.
+        assertTrue(fallback(answerIn("fi")).second.startsWith("1. **Brave search & answers**"))
+        // With nothing to list, the English sentences are all there is to show.
+        assertEquals(
+            "$intro\n\nBrave Search found no results for this question.",
+            fallback(answerIn("fi"), body = """{"web":{"results":[]}}""").second,
+        )
+    }
+
+    @Test
+    fun fallbackSearchAsksForResultsInTheAnswerLanguage() = runTest {
+        val expected = listOf(
+            // Brave lists Portuguese and Chinese in regional forms only: the device's, when it is set to that language.
+            Triple("pt", Locale.US, "pt-br"),
+            Triple("pt", Locale.forLanguageTag("pt-PT"), "pt-pt"),
+            Triple("zh", Locale.US, "zh-hans"),
+            Triple("zh", Locale.forLanguageTag("zh-TW"), "zh-hant"),
+            Triple("no", Locale.US, "nb"),
+            Triple("fi", Locale.US, "fi"),
+            // Indonesian is not in Brave's enum.
+            Triple("id", Locale.US, null),
+        )
+        for ((code, device, searchLang) in expected) {
+            val web = fallback(answerIn(code), device).first
+            assertEquals(searchLang, web.url.queryParameter("search_lang"))
+            assertNull(web.url.queryParameter("country"))
+        }
     }
 
     @Test
@@ -734,22 +826,67 @@ class BraveBackendTest {
             Triple(402, quotaLimitedBody(402), SearchException.Kind.OUT_OF_CREDITS),
             Triple(429, quotaLimitedBody(429), SearchException.Kind.OUT_OF_CREDITS),
             Triple(500, serverErrorBody, SearchException.Kind.SERVER),
-            Triple(422, validationBody, SearchException.Kind.UNKNOWN),
         )
+        // These asks carry `language`: none of the failures is asked again without it.
         for ((code, body, kind) in cases) {
             server.enqueue(errorResponse(code, body))
             backend().ask(askRequest()).test {
                 assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
                 val failure = awaitError() as SearchException
                 assertEquals(kind, failure.kind)
-                if (kind == SearchException.Kind.UNKNOWN) {
-                    assertEquals("x", failure.message)
-                } else {
-                    assertTrue(failure.message!!.contains("Brave Search"))
-                }
+                assertTrue(failure.message!!.contains("Brave Search"))
             }
         }
         assertEquals(cases.size, server.requestCount)
+    }
+
+    @Test
+    fun languageBraveRejectsIsLeftToTheMessageInsteadOfFailingTheAnswer() = runTest {
+        server.enqueue(errorResponse(422, validationBody))
+        server.enqueue(sseResponse(sseData(textChunk("ok"))))
+
+        backend().ask(askRequest()).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            assertEquals(AnswerEvent.TextDelta("ok"), awaitItem())
+            awaitComplete()
+        }
+
+        val rejected = server.takeRequest().bodyJson()
+        val repeated = server.takeRequest().bodyJson()
+        assertEquals("pt", rejected.getString("language"))
+        assertFalse(repeated.has("language"))
+        // Otherwise the same question: the line naming the language is still its last one.
+        val content = repeated.getJSONArray("messages").getJSONObject(0).getString("content")
+        assertEquals(rejected.getJSONArray("messages").getJSONObject(0).getString("content"), content)
+        assertTrue(content.endsWith(reminder()))
+        assertEquals(rejected.keys().asSequence().toSet() - "language", repeated.keys().asSequence().toSet())
+        assertEquals(2, server.requestCount)
+
+        // Rejected without the field as well: the failure is shown, there is no third request.
+        server.enqueue(errorResponse(422, validationBody))
+        server.enqueue(errorResponse(422, validationBody))
+        backend().ask(askRequest()).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            val failure = awaitError() as SearchException
+            assertEquals(SearchException.Kind.UNKNOWN, failure.kind)
+            assertEquals("x", failure.message)
+        }
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test
+    fun unprocessableRequestWithoutLanguageFieldFailsAtOnce() = runTest {
+        server.enqueue(errorResponse(422, validationBody))
+
+        backend().ask(askRequest(language = PORTUGUESE.copy(namesLanguage = true))).test {
+            assertEquals(AnswerEvent.Status("Searching the web"), awaitItem())
+            val failure = awaitError() as SearchException
+            assertEquals(SearchException.Kind.UNKNOWN, failure.kind)
+            assertEquals("x", failure.message)
+        }
+
+        assertFalse(server.takeRequest().bodyJson().has("language"))
+        assertEquals(1, server.requestCount)
     }
 
     @Test
@@ -900,6 +1037,7 @@ class BraveBackendTest {
     private fun backend(
         client: OkHttpClient = OkHttpClient(),
         baseUrl: String = server.url("/").toString(),
+        deviceLocale: Locale = Locale.US,
     ): BraveBackend = BraveBackend(
         http = client,
         json = Json {
@@ -908,6 +1046,7 @@ class BraveBackendTest {
         },
         auth = auth,
         baseUrl = baseUrl,
+        deviceLocale = { deviceLocale },
     )
 
     private fun askRequest(
@@ -915,7 +1054,25 @@ class BraveBackendTest {
         mode: SearchMode = SearchMode.SEARCH,
         focus: Focus = Focus.WEB,
         history: List<Turn> = emptyList(),
-    ) = AskRequest(query, history, mode, focus, Provider.BRAVE)
+        language: AnswerLanguage = PORTUGUESE,
+    ) = AskRequest(query, history, mode, focus, Provider.BRAVE, language)
+
+    /** The line that closes a message asked in [language]. */
+    private fun reminder(language: AnswerLanguage = PORTUGUESE): String =
+        LanguageDirective.reminder(askRequest(language = language))
+
+    /** Asks with a key whose plan has no Answers; returns the web search request and the text shown as the answer. */
+    private suspend fun fallback(
+        language: AnswerLanguage,
+        deviceLocale: Locale = Locale.US,
+        body: String = webSearchBody,
+    ): Pair<RecordedRequest, String> {
+        server.enqueue(errorResponse(400, planRefusalBody))
+        server.enqueue(jsonResponse(body))
+        val events = backend(deviceLocale = deviceLocale).ask(askRequest(language = language)).toList()
+        server.takeRequest()
+        return server.takeRequest() to (events.last() as AnswerEvent.TextDelta).text
+    }
 
     private fun turn(index: Int, query: String, answer: String, provider: Provider? = Provider.BRAVE) = Turn(
         id = "turn-$index",

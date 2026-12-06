@@ -1,6 +1,7 @@
 package com.searchapk.app.data.threads
 
 import com.searchapk.app.core.AnswerEvent
+import com.searchapk.app.core.AnswerLanguage
 import com.searchapk.app.core.AskRequest
 import com.searchapk.app.core.DiscoverItem
 import com.searchapk.app.core.DiscoverTopic
@@ -14,6 +15,7 @@ import com.searchapk.app.core.Source
 import com.searchapk.app.core.ThreadRepository
 import com.searchapk.app.core.Turn
 import com.searchapk.app.core.TurnStatus
+import com.searchapk.app.data.language.answerIn
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -100,11 +102,13 @@ class ThreadEngineImplTest {
         repo: ThreadRepository,
         backend: SearchBackend,
         activeProvider: suspend () -> Provider? = { active },
+        answerLanguage: suspend (String, List<Turn>) -> AnswerLanguage = { _, _ -> answerIn("en") },
     ) = ThreadEngineImpl(
         repo,
         backend,
         CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
         activeProvider = activeProvider,
+        answerLanguage = answerLanguage,
         clock = { testScheduler.currentTime },
         flushIntervalMs = 80,
     )
@@ -139,6 +143,31 @@ class ThreadEngineImplTest {
         assertEquals(SearchMode.PRO, backend.requests.single().mode)
         assertEquals(Focus.NEWS, backend.requests.single().focus)
         assertTrue(backend.requests.single().history.isEmpty())
+    }
+
+    @Test
+    fun `the answer language is resolved from the question and the earlier turns before the backend is asked`() = runTest {
+        val repo = MemoryRepository()
+        val backend = ScriptedBackend().then { emit(AnswerEvent.TextDelta("Lisboa.")) }.then { emit(AnswerEvent.TextDelta("Cerca de 545 mil.")) }
+        val asked = mutableListOf<Pair<String, List<String>>>()
+        val engine = engine(repo, backend) { query, history ->
+            asked += query to history.map { it.query }
+            answerIn(if (asked.size == 1) "pt" else "es")
+        }
+
+        val id = engine.ask(null, "Qual é a capital de Portugal?", SearchMode.SEARCH, Focus.WEB)
+        advanceUntilIdle()
+        engine.ask(id, "E a população?", SearchMode.SEARCH, Focus.WEB)
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                "Qual é a capital de Portugal?" to emptyList(),
+                "E a população?" to listOf("Qual é a capital de Portugal?"),
+            ),
+            asked,
+        )
+        assertEquals(listOf(answerIn("pt"), answerIn("es")), backend.requests.map { it.language })
     }
 
     @Test
@@ -479,10 +508,10 @@ class ThreadEngineImplTest {
             .then { emit(AnswerEvent.TextDelta("Brave answer")) }
         // Looking up the active provider suspends, so both retries get past the running-job check first.
         val providers = ArrayDeque(listOf(Provider.EXA, Provider.EXA, Provider.BRAVE))
-        val engine = engine(repo, backend) {
+        val engine = engine(repo, backend, activeProvider = {
             delay(1)
             providers.removeFirst()
-        }
+        })
         val id = engine.ask(null, "q", SearchMode.SEARCH, Focus.WEB)
         advanceUntilIdle()
         val turnId = repo.only(id).id
@@ -519,7 +548,7 @@ class ThreadEngineImplTest {
             .then { emit(AnswerEvent.TextDelta("Brave answer")) }
             .then { emit(AnswerEvent.TextDelta("Exa answer")) }
         val providers = ArrayDeque(listOf(Provider.EXA, Provider.EXA, Provider.BRAVE))
-        val engine = engine(repo, backend) { providers.removeFirst() }
+        val engine = engine(repo, backend, activeProvider = { providers.removeFirst() })
         val id = engine.ask(null, "q", SearchMode.SEARCH, Focus.WEB)
         advanceUntilIdle()
         val turnId = inner.only(id).id
