@@ -1,0 +1,6 @@
+New dependency: Google ML Kit language identification. It is not open source (ML Kit Terms of Service), runs offline, adds about 5.5 MB and the network-state permission; its usage reporting to Google is removed.
+
+- Answers come in the language of your question; every provider is told which one
+- An answer in another language is discarded and asked for once more (a longer wait)
+- Follow-up questions in another language are left out
+- Brave Search gets the language with each request

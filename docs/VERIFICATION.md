@@ -4,6 +4,42 @@ This records exactly what was checked on devices and against live providers for 
 assessing coverage and maintainers preparing a release; it does not imply untested
 routes work.
 
+## 0.6.0
+
+Checked on 2026-12-06 on the Android 16 (API 36) emulator, against the fixture
+server: 598 unit tests (3 live tests skipped), Android lint, the release build and
+the fixture build, all from one clean run.
+
+- **The answer-language fix on the R8 build.** The fixture build (the release
+  build's shrinking plus the fixture interceptor) was signed in with the fixture
+  keys for Parallel and Brave Search. A Portuguese question ("Como faco para
+  instalar o aplicativo no meu telefone?") was detected on the device as Portuguese
+  (ML Kit: pt 0.96, gl 0.03) and every provider was told to answer in Portuguese.
+  The fixture answers in fixed English, so the guard discarded the opening of each
+  answer and asked once more: the captured request bodies show Parallel's second
+  `instructions` opening "Important: write the entire answer in Portuguese
+  (português, pt)…", and Brave's server log shows two
+  `brave-answer:fixture:slow:streaming:language=pt` chat requests whose second
+  message opens with the same "Important:" line. The UI showed "Asking again in
+  Portuguese · …" with the discarded answer's text withheld. An English question
+  ("What is the tallest building in Europe?") passed on the first attempt:
+  one chat request with `language=en` on Brave, and one answer request with English
+  instructions on Parallel. This proves the detector runs after R8, because the
+  prompt language comes from its verdict.
+- **ML Kit and R8.** The first fixture run silently read every answer language as
+  "cannot tell": R8 had stripped the no-argument constructors of ML Kit's
+  component registrars, which ML Kit loads by name from its manifest metadata
+  (`ComponentDiscovery: NoSuchMethodException` in logcat). `app/proguard-rules.pro`
+  now keeps those three registrar classes; the run above is on the build with the
+  rules.
+- **Release APK.** `assemblyRelease` produced `app-release.apk`, 8,448,565 bytes
+  (0.5.0: 2,965,381), signed with certificate SHA-256
+  `15e8f8b1bdc371e479333347733b96319352445f78958aa7675196f9729ed252`.
+
+Not checked: any live provider. The language wording in every request shape, the
+guard's re-ask and the detector were exercised only against the fixture server and
+emulator unit calibration; no live answer has been seen to comply.
+
 ## 0.5.0
 
 Checked on 2026-11-28 on the same two emulators as 0.4.0: Android 16 (API 36) and

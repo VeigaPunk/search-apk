@@ -32,7 +32,7 @@ app under **Settings → Open-source licences** and kept in
   is used under the [ML Kit Terms of Service](https://developers.google.com/ml-kit/terms)
   and the Play services base libraries under the
   [Android Software Development Kit License](https://developer.android.com/studio/terms).
-  ML Kit runs offline without Google Play services, adds about 6.4 MB to the APK and
+  ML Kit runs offline without Google Play services, adds about 5.5 MB to the release APK and
   the `ACCESS_NETWORK_STATE` permission (needed by its Play services base libraries);
   the usage metrics it would report to Google are removed in `AndroidManifest.xml` by
   dropping the `TransportBackendDiscovery` service. The notice also names the
