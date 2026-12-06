@@ -44,7 +44,14 @@ internal val ApacheLibraries = listOf(
     "Coil",
     "Accompanist Drawable Painter",
     "multiplatform-markdown-renderer and JetBrains Markdown",
+    "Firebase Components and Encoders",
+    "Google DataTransport",
 )
+
+/** Bundled for on-device language detection; Google SDKs under their own terms, not open source. */
+internal const val LanguageDetectionLibraries =
+    "Google ML Kit language identification · ML Kit Terms of Service · " +
+        "Google Play services base libraries · Android Software Development Kit License"
 
 /** One licence in the sheet: its heading, what it covers and its bundled text under `assets/`. */
 internal data class LicenseEntry(val title: String, val summary: String, val asset: String)
@@ -55,6 +62,7 @@ internal val LicenseEntries = listOf(
     LicenseEntry("JetBrains Mono", "Patched by Nerd Fonts · SIL Open Font License 1.1", "licenses/JetBrainsMono-OFL.txt"),
     LicenseEntry("Libraries", ApacheLibraries.joinToString(" · ") + " · Apache License 2.0", "licenses/Apache-2.0.txt"),
     LicenseEntry("Apache NOTICE files", "Kotlin · kotlinx.coroutines · kotlinx.serialization", "licenses/Apache-2.0-NOTICE.txt"),
+    LicenseEntry("Language detection", LanguageDetectionLibraries, "licenses/MLKit-NOTICE.txt"),
     LicenseEntry("Protocol Buffers", "Bundled in AndroidX DataStore · BSD 3-Clause License", "licenses/protobuf-BSD-3-Clause.txt"),
     LicenseEntry("ThreeTen", "kotlin.time in the Kotlin standard library · BSD 3-Clause License", "licenses/ThreeTen-BSD-3-Clause.txt"),
     LicenseEntry("Public Suffix List", "Bundled in OkHttp · Mozilla Public License 2.0", "licenses/PublicSuffixList-MPL-2.0.txt"),

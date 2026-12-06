@@ -48,7 +48,7 @@ class SessionCopyTest {
     fun `every licence entry has a bundled non-empty asset`() {
         // Gradle runs unit tests from the module directory; fall back to the repository root.
         val assets = listOf(java.io.File("src/main/assets"), java.io.File("app/src/main/assets")).first { it.isDirectory }
-        assertEquals(8, LicenseEntries.size)
+        assertEquals(9, LicenseEntries.size)
         LicenseEntries.forEach { entry ->
             val file = java.io.File(assets, entry.asset)
             assertTrue("${entry.asset} is missing", file.isFile)

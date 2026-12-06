@@ -1,0 +1,43 @@
+ML KIT LANGUAGE IDENTIFICATION
+
+The app works out the language of questions and answers on the device
+with Google's ML Kit language identification
+(com.google.mlkit:language-id 17.0.6, model bundled in the app). ML Kit
+is not open source. It is used under the ML Kit Terms of Service:
+https://developers.google.com/ml-kit/terms
+
+ML Kit brings along the Google Play services base, basement and tasks
+libraries, under the Android Software Development Kit License:
+https://developer.android.com/studio/terms
+
+Detection runs without Google Play services and without the network.
+The usage metrics ML Kit would otherwise report to Google are switched
+off in this app.
+
+OPEN-SOURCE COMPONENTS INSIDE ML KIT
+
+Apache License 2.0 (text under Libraries): Abseil, AndroidX, apksig,
+Dagger, Error Prone, Firebase, FlatBuffers, gemmlowp, Google Auto,
+gsfclient, Guava, J2ObjC, java_annotations, JSR 250, JSR 330, JSpecify,
+Jakarta Inject, JsInterop Annotations, KleidiAI, Kotlin, Kotlin
+coroutines, kotlinx_atomicfu, perfetto, program_image_remapper, ruy,
+SafeParcelable library, TCMalloc, TensorFlow, TensorFlow Lite Support,
+TensorFlow Models.
+
+MIT License: Animal Sniffer, Checker Framework Annotations, FP16,
+FXdiv.
+
+BSD licences: cpuinfo, JSR 305, libexecinfo, neon2sse, Protocol
+Buffers, pthreadpool, XNNPACK.
+
+Mozilla Public License 2.0, with parts under BSD licences: Eigen 3.
+
+Other permissive notices: Ooura FFT (Takuya Ooura), UTF-8 Library (Rob
+Pike and Ken Thompson, Lucent Technologies), tz database (public
+domain).
+
+Android Software Development Kit terms: Android SDK Platforms.
+
+The complete notices of these components ship with ML Kit as
+third_party_licenses.txt in the language-id artifact on Google's Maven
+repository, https://maven.google.com.

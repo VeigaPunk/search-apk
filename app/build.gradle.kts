@@ -134,6 +134,8 @@ dependencies {
 
     implementation(libs.markdown.renderer.m3)
 
+    implementation(libs.mlkit.language.id)
+
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
