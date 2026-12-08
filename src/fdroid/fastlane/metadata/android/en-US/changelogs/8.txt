@@ -1,0 +1,5 @@
+- Answers come in your device language; every provider is told which one
+- Providers switch language only when a question asks for another ("answer in Spanish")
+- Brave Search gets the language with each request
+
+This F-Droid build has no on-device language detection: the GitHub and Google Play builds use Google's ML Kit for it, which is not open source.
