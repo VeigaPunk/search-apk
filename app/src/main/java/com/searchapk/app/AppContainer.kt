@@ -12,7 +12,6 @@ import com.searchapk.app.core.ThreadRepository
 import com.searchapk.app.data.language.AnswerLanguageResolver
 import com.searchapk.app.data.language.LanguageGuardBackend
 import com.searchapk.app.data.language.LanguageReader
-import com.searchapk.app.data.language.MlKitLanguageDetector
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -57,7 +56,7 @@ class AppContainer(context: Context) {
         appScope,
         isTrustedEndpoint = BuildHooks::isTrustedEndpoint,
     )
-    private val languageReader = LanguageReader(MlKitLanguageDetector())
+    private val languageReader = LanguageReader(Flavor.languageDetector())
 
     /** Every provider's answers pass the language check, whichever route [com.searchapk.app.data.RoutingBackend] picks. */
     val backend: SearchBackend = LanguageGuardBackend(

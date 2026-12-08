@@ -8,27 +8,35 @@ building the app from source.
 You need JDK 21 and Android SDK platform 36 with Build Tools 36.0.0. Set
 `ANDROID_HOME`; `local.properties` is git-ignored.
 
+The app has two product flavors. `standard` is the GitHub release and Google Play
+build. `fdroid` is the same app, same `applicationId` and `versionCode`, without
+Google's non-free ML Kit language identification, for F-Droid's main repository: the
+answer language then comes from the thread's earlier questions or the device
+language, and answers are never re-asked for their language.
+
 ```sh
 export ANDROID_HOME=$HOME/Android/Sdk      # platform android-36, build-tools 36.0.0
 export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/build-tools/36.0.0:$PATH   # adb, apksigner
-./gradlew :app:assembleDebug               # → app/build/outputs/apk/debug/app-debug.apk
-./gradlew :app:assembleRelease             # → app/build/outputs/apk/release/ (R8-shrunk)
-./gradlew :app:testDebugUnitTest           # JVM unit tests
-./gradlew :app:lintDebug                   # Android lint; errors fail the build
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:assembleStandardDebug       # → app/build/outputs/apk/standard/debug/app-standard-debug.apk
+./gradlew :app:assembleStandardRelease     # → app/build/outputs/apk/standard/release/ (R8-shrunk)
+./gradlew :app:assembleFdroidRelease       # → app/build/outputs/apk/fdroid/release/ (no ML Kit)
+./gradlew :app:testStandardDebugUnitTest :app:testFdroidDebugUnitTest   # JVM unit tests
+./gradlew :app:lintStandardDebug :app:lintFdroidDebug                   # Android lint; errors fail the build
+adb install -r app/build/outputs/apk/standard/debug/app-standard-debug.apk
 ```
 
-`assembleRelease` signs the APK when `keystore.properties` exists in the project root
-(git-ignored; keys `storeFile`, `storePassword`, `keyAlias`, `keyPassword`) and writes
-`app-release.apk`. Without that file it writes `app-release-unsigned.apk`, which has
-to be signed before Android installs it. The signing key is not in the repository;
+`assembleStandardRelease` signs the APK when `keystore.properties` exists in the project
+root (git-ignored; keys `storeFile`, `storePassword`, `keyAlias`, `keyPassword`) and
+writes `app-standard-release.apk`; `assembleFdroidRelease` signs `app-fdroid-release.apk`
+the same way. Without that file they write `app-<flavor>-release-unsigned.apk`, which
+has to be signed before Android installs it. The signing key is not in the repository;
 losing it means no further updates to installed copies.
 
 Three unit tests call the live `mcp.exa.ai` without credentials and are skipped unless
 `EXA_LIVE=1` is set:
 
 ```sh
-EXA_LIVE=1 ./gradlew :app:testDebugUnitTest
+EXA_LIVE=1 ./gradlew :app:testStandardDebugUnitTest
 ```
 
 `gradle.properties` keeps each build small (2.5 GB heap, in-process Kotlin compiler,
@@ -50,15 +58,18 @@ always resolves to the latest one. To cut a release:
 1. Bump `versionCode` and `versionName` in `app/build.gradle.kts` (the MCP client
    version and the Settings version row both read them) and add
    `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`.
-2. `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease :app:assembleFixture`,
-   then walk the fixture APK on an emulator: it is the release build pointed at the
-   fixture server, so it shows what R8 broke.
-3. Check the signer: `apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk`
+2. `./gradlew :app:testStandardDebugUnitTest :app:testFdroidDebugUnitTest :app:lintStandardDebug :app:lintFdroidDebug :app:assembleRelease :app:assembleStandardFixture`,
+   then walk the fixture APK (`app/build/outputs/apk/standard/fixture/`) on an
+   emulator: it is the release build pointed at the fixture server, so it shows what
+   R8 broke.
+3. Check the signer: `apksigner verify --print-certs app/build/outputs/apk/standard/release/app-standard-release.apk`
    must show certificate SHA-256
    `15e8f8b1bdc371e479333347733b96319352445f78958aa7675196f9729ed252`. An APK signed
    with any other key cannot update an installed copy.
-4. Commit, tag and push, then copy the APK to `search-apk.apk` and run
-   `gh release create v<versionName> search-apk.apk --target main`.
+4. Commit, tag (`v<versionName>`) and push, then copy the standard APK to `search-apk.apk`
+   and run `gh release create v<versionName> search-apk.apk --target main`. The tag
+   is what F-Droid's update check reads: it builds the `fdroid` flavor of every new
+   `v*` tag itself and signs it with F-Droid's key.
 
 Releases 0.3.1 and older were signed with a debug key, so Android will not install a
 release-signed build over them: uninstall the old app first. Threads are stored only on

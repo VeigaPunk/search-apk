@@ -97,7 +97,8 @@ A question's answer language is fixed once per ask, before any backend is called
 `data/language/AnswerLanguageResolver` reads the question with Google's ML Kit language
 identification (on device, bundled model, no Google Play services or network), and
 falls back to the thread's earlier questions and then the device language when the
-question is too short or ambiguous to tell. The result travels on `AskRequest.language`
+question is too short or ambiguous to tell. The `fdroid` build has no detector, so its
+questions always read as "cannot tell". The result travels on `AskRequest.language`
 so every backend names the same language in its prompt.
 
 Each backend states the language first and last, where its request layout allows it,

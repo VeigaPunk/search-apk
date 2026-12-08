@@ -18,6 +18,8 @@ that says so; follow-up questions in another language are left out. A question t
 names a language ("answer in Spanish", a translation) is not checked, and neither is
 the second attempt. ML Kit is a non-open-source Google dependency: see
 [the licence notices](docs/LICENCES.md) for its terms, size and the permission it adds.
+The `fdroid` build leaves ML Kit out: its answers come in the thread's or the device's
+language, and it never re-asks for a language.
 
 <p>
   <img src="docs/screenshots/sign-in-parallel.png" alt="Sign-in screen with the provider picker" width="19%">
@@ -124,15 +126,17 @@ repository root:
 
 ```sh
 export ANDROID_HOME=$HOME/Android/Sdk
-./gradlew :app:assembleDebug
-./gradlew :app:assembleRelease
-./gradlew :app:testDebugUnitTest :app:lintDebug
+./gradlew :app:assembleStandardDebug
+./gradlew :app:assembleStandardRelease
+./gradlew :app:testStandardDebugUnitTest :app:lintStandardDebug
 ```
 
-The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. Release signing is
-optional: `app-release-unsigned.apk` needs signing before installation. Build,
-dependency, live-test and release details are in [docs/RELEASING.md](docs/RELEASING.md);
-structure and design are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The debug APK is `app/build/outputs/apk/standard/debug/app-standard-debug.apk`. Release
+signing is optional: `app-standard-release-unsigned.apk` needs signing before
+installation. The `fdroid` flavor (`./gradlew :app:assembleFdroidRelease`) is the same
+app without Google's ML Kit. Build, dependency, live-test and release details are in
+[docs/RELEASING.md](docs/RELEASING.md); structure and design are in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Known limits
 
@@ -167,7 +171,8 @@ app under **Settings → Open-source licences** and listed in
 
 This independent project is not affiliated with, endorsed by or sponsored by Exa,
 Parallel or Brave; their names identify the services the app can connect to. For
-F-Droid: it depends on non-free network services, namely those three providers' APIs.
+F-Droid: it depends on non-free network services, namely those three providers' APIs;
+the `fdroid` flavor bundles no non-free code.
 
 ## Documentation
 

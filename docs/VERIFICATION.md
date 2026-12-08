@@ -167,8 +167,8 @@ credentials were available, so every signed-in flow ran against the fixture serv
   unreadable Discover reply, Brave's plan refusal after text, the MCP cursor guard and
   the 30-minute limit, citation markers without a source, the answer-language rule in
   each provider's request, and the export file contents.
-- CI (GitHub Actions) runs the unit tests, lint, `assembleRelease` and
-  `assembleFixture` on every push to `main` and every pull request.
+- CI (GitHub Actions) runs the unit tests and lint of both flavors, `assembleRelease`
+  and `assembleFixture` on every push to `main` and every pull request.
 
 Not checked on a device: TalkBack navigation (the emulator images do not route injected
 gestures through it; labels, roles and touch-target sizes were checked in accessibility

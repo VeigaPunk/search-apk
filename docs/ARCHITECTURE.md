@@ -17,8 +17,8 @@ app/src/main/java/com/searchapk/app/
   ui/nav/                                       AppNavHost (auth gating, tabs, routes), LocalAppContainer
   data/RoutingBackend.kt                        routes a call to its turn's or active provider
   data/ProviderHistory.kt                       filters answers out of cross-provider history
-  data/language/                                ML Kit language detection, the answer-language
-                                                resolver and directive, LanguageGuardBackend
+  data/language/                                the answer-language resolver and directive,
+                                                LanguageReader, LanguageGuardBackend
   data/PublishedInstant.kt                      publication-date parsing
   data/exa/api/                                 Exa API key: ApiExaBackend (api.exa.ai)
   data/exa/mcp/                                 Exa account: McpExaBackend (mcp.exa.ai)
@@ -30,6 +30,9 @@ app/src/main/java/com/searchapk/app/
   ui/home/, ui/discover/, ui/library/           Home, Discover, Library tabs
 app/src/test/java/com/searchapk/app/               unit tests, same sub-paths as main
 app/src/{debug,release,fixture}/                  per-build-type BuildHooks; the fixture manifest
+app/src/{standard,fdroid}/                        per-flavor Flavor: standard binds ML Kit
+                                                  (MlKitLanguageDetector, its notice, R8 rules
+                                                  and manifest), fdroid binds no detector
 tools/fixture-server/                             the Bun fixture server
 fastlane/metadata/android/                        store listing and per-version changelogs
 docs/                                           maintainer reference and screenshots
@@ -72,11 +75,13 @@ device does not invalidate it at Parallel.
 
 `ThreadEngineImpl` resolves the answer language once per ask, before the request is
 built, through an `AnswerLanguageResolver` constructor function that `AppContainer`
-backs with `LanguageReader(MlKitLanguageDetector())` and the adjusted default locale
+backs with `LanguageReader(Flavor.languageDetector())` and the adjusted default locale
 list. `AskRequest.language` and `languageRetry` carry the result to every backend, and
 `requests.LanguageDirective` produces the wording each one inserts. The detector's
 failure (an exception or a missing native library) reads as "cannot tell", so detection
-never fails a question.
+never fails a question. The `standard` flavor detects with ML Kit. The `fdroid` flavor
+has no detector: every question reads as "cannot tell", so the answer comes in the
+thread's or the device's language and the guard never re-asks.
 
 `AppContainer` wraps `RoutingBackend` in `LanguageGuardBackend`, so every provider's
 answers pass the same check whichever route is chosen. The guard holds the first 120

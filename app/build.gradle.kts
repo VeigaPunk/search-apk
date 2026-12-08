@@ -65,6 +65,21 @@ android {
         }
     }
 
+    // standard is the GitHub release and Google Play build. fdroid is the same app without Google's
+    // non-free ML Kit language identification, for F-Droid's main repository: the answer language
+    // then comes from the thread or the device. Both keep applicationId, versionCode and signing.
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("standard") {
+            dimension = "distribution"
+            isDefault = true
+            proguardFile("proguard-standard.pro")
+        }
+        create("fdroid") {
+            dimension = "distribution"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -134,7 +149,8 @@ dependencies {
 
     implementation(libs.markdown.renderer.m3)
 
-    implementation(libs.mlkit.language.id)
+    // Non-free (Google's ML Kit Terms of Service), so the fdroid flavor leaves it out.
+    "standardImplementation"(libs.mlkit.language.id)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

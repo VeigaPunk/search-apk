@@ -1,10 +1,12 @@
 package com.searchapk.app.ui.settings
 
+import com.searchapk.app.BuildConfig
 import com.searchapk.app.core.Provider
 import com.searchapk.app.core.Session
 import com.searchapk.app.ui.components.apiKeysHost
 import com.searchapk.app.ui.components.withArticle
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -47,12 +49,24 @@ class SessionCopyTest {
     @Test
     fun `every licence entry has a bundled non-empty asset`() {
         // Gradle runs unit tests from the module directory; fall back to the repository root.
-        val assets = listOf(java.io.File("src/main/assets"), java.io.File("app/src/main/assets")).first { it.isDirectory }
-        assertEquals(9, LicenseEntries.size)
+        val src = listOf(java.io.File("src"), java.io.File("app/src")).first { java.io.File(it, "main/assets").isDirectory }
+        val assets = listOf("main", BuildConfig.FLAVOR).map { java.io.File(src, "$it/assets") }
+        assertEquals(if (BuildConfig.FLAVOR == "fdroid") 8 else 9, LicenseEntries.size)
         LicenseEntries.forEach { entry ->
-            val file = java.io.File(assets, entry.asset)
-            assertTrue("${entry.asset} is missing", file.isFile)
-            assertTrue("${entry.asset} is empty", file.readText().isNotBlank())
+            val file = assets.map { java.io.File(it, entry.asset) }.firstOrNull { it.isFile }
+            assertTrue("${entry.asset} is missing", file != null)
+            assertTrue("${entry.asset} is empty", file!!.readText().isNotBlank())
+        }
+    }
+
+    @Test
+    fun `the licence sheet names Google's SDKs only where they are bundled`() {
+        val sheet = LicenseEntries.joinToString("\n") { "${it.title} ${it.summary} ${it.asset}" }
+        val google = listOf("ML Kit", "MLKit", "Firebase", "DataTransport", "Play services")
+        if (BuildConfig.FLAVOR == "fdroid") {
+            google.forEach { assertFalse("the fdroid build bundles no $it", it in sheet) }
+        } else {
+            google.forEach { assertTrue("$it is bundled and must be listed", it in sheet) }
         }
     }
 

@@ -5,8 +5,9 @@ testers who need deterministic provider responses without real credentials.
 
 There are no provider credentials on the build host, so a separate `fixture` build
 type exercises the real app against deterministic, spec-shaped responses from all
-three providers. `./gradlew :app:assembleFixture` produces
-`app/build/outputs/apk/fixture/app-fixture.apk`: the release build (same R8 shrinking,
+three providers. `./gradlew :app:assembleStandardFixture` produces
+`app/build/outputs/apk/standard/fixture/app-standard-fixture.apk` (`assembleFixture`
+also builds the `fdroid` flavor's): the release build (same R8 shrinking,
 not debuggable) with the changes below, under the same `applicationId`. It is signed
 with the debug key, so it installs over a debug APK, but a release-signed install has
 to be uninstalled first.
@@ -50,7 +51,7 @@ To use another port, build the APK for it and start the server on it; the three
 values have to agree:
 
 ```sh
-./gradlew :app:assembleFixture -PfixturePort=8899
+./gradlew :app:assembleStandardFixture -PfixturePort=8899
 bun tools/fixture-server/server.ts --port 8899 --public-base http://10.0.2.2:8899
 ```
 
