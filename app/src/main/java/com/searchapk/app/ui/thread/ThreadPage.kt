@@ -337,7 +337,7 @@ internal fun ThreadPage(
                 showTitle = showTitle,
                 showDivider = listState.canScrollBackward,
                 onBack = callbacks.onBack,
-                onShareThread = if (exported.turns.isEmpty()) null else callbacks.onShareThread,
+                onShareThread = callbacks.onShareThread.takeIf { exported.turns.any { it.answer.isNotBlank() } },
                 shareNote = shareNote,
                 onDelete = { confirmDelete = true },
                 onExport = if (busy || exporting || exported.turns.isEmpty()) null else ({ showExport = true }),
@@ -542,8 +542,9 @@ private fun ThreadTopBar(
     /** Why Export is off when it is not the usual reason (an answer still running); shown under it. */
     exportNote: String?,
     onBack: () -> Unit,
+    /** Null while the thread has no kept answer to share. */
     onShareThread: (() -> Unit)?,
-    /** Why Share thread is off, shown under its disabled item; null when it can share. */
+    /** Why Share thread is off when it is not the usual reason (no answer yet); shown under it. */
     shareNote: String?,
     onDelete: () -> Unit,
 ) {

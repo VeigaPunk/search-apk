@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -49,6 +48,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -358,21 +362,25 @@ private fun MoreSourcesCard(rest: List<Source>, onClick: () -> Unit) {
     }
 }
 
-/** Thumbnails from sources that carry an image; tapping one opens its source. */
+/** Thumbnails from sources that carry an image; tapping one opens its source. Images that fail to load are left out. */
 @Composable
 internal fun ImageStrip(sources: List<Source>, onOpenSource: (Source) -> Unit, modifier: Modifier = Modifier) {
     val colors = AppTheme.colors
     val shape = MaterialTheme.shapes.medium
+    var broken by rememberSaveable(sources) { mutableStateOf(emptyList<Int>()) }
+    val shown = sources.withIndex().filter { it.index !in broken }
+    if (shown.isEmpty()) return
     LazyRow(
         modifier.fillMaxWidth().padding(top = 16.dp),
         contentPadding = PaddingValues(horizontal = PageMargin),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        itemsIndexed(sources, key = { index, source -> source.url + "#" + index }) { _, source ->
+        items(shown, key = { (index, source) -> source.url + "#" + index }) { (index, source) ->
             AsyncImage(
                 model = source.image,
                 contentDescription = source.title.ifBlank { source.domain },
                 contentScale = ContentScale.Crop,
+                onError = { if (index !in broken) broken = broken + index },
                 modifier = Modifier
                     .size(width = 148.dp, height = 104.dp)
                     .clip(shape)

@@ -27,10 +27,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -65,7 +68,12 @@ internal fun SourcesList(sources: List<Source>, onOpenSource: (Source) -> Unit, 
             Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Sources", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary, modifier = Modifier.weight(1f))
+            Text(
+                "Sources",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.textPrimary,
+                modifier = Modifier.weight(1f).semantics { heading() },
+            )
             Text("${sources.size}", style = MaterialTheme.typography.labelLarge, color = colors.textSubtle)
         }
         LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = navigationBar + 12.dp)) {
@@ -83,7 +91,9 @@ private val Whitespace = Regex("""\s+""")
 private fun SourceRow(number: Int, source: Source, onClick: () -> Unit) {
     val colors = AppTheme.colors
     val type = MaterialTheme.typography
-    val date = formatPublishedDate(source.publishedDate)
+    val domain = remember(source.url) { source.domain }
+    val date = remember(source.publishedDate) { formatPublishedDate(source.publishedDate) }
+    val snippet = remember(source.snippet) { source.snippet?.trim()?.replace(Whitespace, " ") }
     Row(
         Modifier
             .fillMaxWidth()
@@ -99,10 +109,10 @@ private fun SourceRow(number: Int, source: Source, onClick: () -> Unit) {
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Favicon(source.favicon, source.domain, size = 16.dp)
+                Favicon(source.favicon, domain, size = 16.dp)
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    listOfNotNull(source.domain, date).joinToString(" · "),
+                    listOfNotNull(domain, date).joinToString(" · "),
                     style = type.labelMedium,
                     color = colors.textMuted,
                     maxLines = 1,
@@ -116,7 +126,6 @@ private fun SourceRow(number: Int, source: Source, onClick: () -> Unit) {
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            val snippet = source.snippet?.trim()?.replace(Whitespace, " ")
             if (!snippet.isNullOrEmpty()) {
                 Spacer(Modifier.height(2.dp))
                 Text(snippet, style = type.bodyMedium, color = colors.textMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
