@@ -101,6 +101,11 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // One APK carries four ABIs, and ML Kit's library is about 1 MB in each. Stored compressed they
+            // take less than half the room, and the installer unpacks only the device's own ABI.
+            useLegacyPackaging = true
+        }
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
@@ -108,6 +113,10 @@ android {
                 "/META-INF/NOTICE*",
                 "/META-INF/*.kotlin_module",
                 "/META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+                // Library version markers, kotlin-reflect's metadata and the coroutine debugger's agent: nothing reads them here.
+                "/META-INF/*.version",
+                "/kotlin/**.kotlin_builtins",
+                "/DebugProbesKt.bin",
             )
         }
     }
