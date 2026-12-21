@@ -77,6 +77,8 @@ internal fun SourcesList(sources: List<Source>, onOpenSource: (Source) -> Unit, 
     }
 }
 
+private val Whitespace = Regex("""\s+""")
+
 @Composable
 private fun SourceRow(number: Int, source: Source, onClick: () -> Unit) {
     val colors = AppTheme.colors
@@ -114,7 +116,7 @@ private fun SourceRow(number: Int, source: Source, onClick: () -> Unit) {
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            val snippet = source.snippet?.trim()?.replace(Regex("""\s+"""), " ")
+            val snippet = source.snippet?.trim()?.replace(Whitespace, " ")
             if (!snippet.isNullOrEmpty()) {
                 Spacer(Modifier.height(2.dp))
                 Text(snippet, style = type.bodyMedium, color = colors.textMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
