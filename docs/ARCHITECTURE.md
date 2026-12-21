@@ -110,7 +110,12 @@ retry time.
 
 All threads are held in memory as a `StateFlow`; each snapshot's kept turns are mirrored
 to `filesDir/threads.json` (see the retention rule below). Writes are coalesced, fsynced
-to a temporary file and renamed atomically. A turn still marked `STREAMING` when the
+to a temporary file and renamed atomically. While answers stream, only the threads being
+answered are written, to `filesDir/threads.live.json`; when they end, or anything else
+changes (a deletion or a setting included), the whole library is written and that side
+file is deleted. The side file follows the same retention rule, and names the `stamp` of
+the library it completes: on load it is laid over exactly that library and dropped
+otherwise, so it can never bring back a deleted thread or an older answer. A turn still marked `STREAMING` when the
 process died is reloaded as `STOPPED`. A file that cannot be read is never overwritten
 and is read again before each write; a file that is damaged is salvaged thread by
 thread, with what cannot be decoded dropped and no raw copy kept. A failed write is
@@ -139,7 +144,7 @@ A save and a change of the setting never interleave: the writer reads the commit
 setting, takes the memory snapshot and replaces the file inside
 `SettingsRepository.withStableSettings`, and `update` waits for the save under way.
 What can still be on disk: while a save is in progress, a temporary file in app-private
-storage holds the snapshot being written. A temporary file may remain after an
+storage holds the snapshot being written. A temporary or outdated side file may remain after an
 interrupted save; the app retries cleanup while running or after the next launch, when
 storage is available. If saving is turned back on and the app closes before the next
 save, answers already removed from the file are not restored. A stalled storage
