@@ -108,6 +108,22 @@ class HomeViewModelTest {
     }
 
     @Test
+    fun sharedTextWaitsInTheFieldAndKeepsADraft() {
+        val engine = FakeEngine()
+        val vm = HomeViewModel(engine, settings, SavedStateHandle())
+        vm.addShared("https://a.test/tides")
+        assertEquals("https://a.test/tides", vm.query)
+        // Sharing the same thing twice does not repeat it.
+        vm.addShared("https://a.test/tides")
+        assertEquals("https://a.test/tides", vm.query)
+
+        vm.onQueryChange("Summarise this: ")
+        vm.addShared("The sea is salty.")
+        assertEquals("Summarise this:\n\nThe sea is salty.", vm.query)
+        assertTrue(engine.asks.isEmpty())
+    }
+
+    @Test
     fun draftIsRestoredFromSavedState() {
         val saved = SavedStateHandle()
         HomeViewModel(FakeEngine(), settings, saved).onQueryChange("Best hikes near")

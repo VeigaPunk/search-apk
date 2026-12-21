@@ -65,6 +65,7 @@ import com.searchapk.app.ui.components.AskBar
 import com.searchapk.app.ui.components.ErrorNotice
 import com.searchapk.app.ui.components.providerStatuses
 import com.searchapk.app.ui.theme.AppTheme
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 @Composable
@@ -86,6 +87,12 @@ fun HomeScreen(
 
     val openThread by rememberUpdatedState(onOpenThread)
     LaunchedEffect(viewModel) { viewModel.openThread.collect { openThread(it) } }
+    LaunchedEffect(viewModel) {
+        container.sharedQuestion.filterNotNull().collect { question ->
+            viewModel.addShared(question)
+            container.sharedQuestion.compareAndSet(question, null)
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         HomeContent(
