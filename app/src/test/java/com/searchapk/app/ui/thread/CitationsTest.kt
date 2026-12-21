@@ -80,6 +80,27 @@ class CitationsTest {
     }
 
     @Test
+    fun `tabs in list items count as columns`() {
+        assertEquals("-\tItem\n\n\tMore ${cite(2)}\n\n\t\tcode[2]\n", linkify("-\tItem\n\n\tMore [2]\n\n\t\tcode[2]\n"))
+    }
+
+    @Test
+    fun `fenced code inside a list item is left alone`() {
+        fun text(first: String, second: String) = "1. Run $first\n\n    ```py\n    a[1]\n\n        b[2]\n    ```\n\n    Then $second\n"
+        assertEquals(text(cite(1), cite(2)), linkify(text("[1]", "[2]")))
+        // Still streaming: the fence is open, so everything in it is code.
+        assertEquals("- Run\n\n  ~~~\n  a[1]\n\n      b[2]", linkify("- Run\n\n  ~~~\n  a[1]\n\n      b[2]"))
+        // The next item ends a fence that was never closed.
+        assertEquals("- Run\n\n  ~~~\n  a[1]\n- Next ${cite(2)}", linkify("- Run\n\n  ~~~\n  a[1]\n- Next [2]"))
+    }
+
+    @Test
+    fun `a finished answer keeps bracketed numbers in a list item's code`() {
+        val text = "1. Run\n\n    ```py\n    first = xs[7]\n    ```\n"
+        assertEquals(text, Citations.displayable(text, sourceCount = 2, streaming = false))
+    }
+
+    @Test
     fun `existing links are left alone`() {
         assertEquals("[1](https://a.example)", linkify("[1](https://a.example)"))
         assertEquals("[see [1]](https://a.example) then ${cite(2)}", linkify("[see [1]](https://a.example) then [2]"))
