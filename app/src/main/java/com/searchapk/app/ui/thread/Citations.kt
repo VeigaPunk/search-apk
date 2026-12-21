@@ -74,7 +74,7 @@ internal object Citations {
                 inIndentedCode = false
                 if (!indented) inList = ListMarker.matches(line)
             }
-            if (!blank && DefinitionLine.containsMatchIn(line)) {
+            if (!blank && DefinitionLine.matchesAt(line, 0)) {
                 flushProse()
                 out.append(line)
             } else {
@@ -103,9 +103,21 @@ internal object Citations {
                     '`' -> codeSpan()
                     '<' -> autolink()
                     '[' -> bracket()
-                    else -> copy(i + 1)
+                    else -> copy(plainEnd())
                 }
             }
+        }
+
+        /** End of the run of ordinary characters starting at [i]. */
+        private fun plainEnd(): Int {
+            var end = i + 1
+            while (end < s.length) {
+                when (s[end]) {
+                    '\\', '`', '<', '[' -> return end
+                }
+                end++
+            }
+            return end
         }
 
         private fun copy(end: Int) {
@@ -169,8 +181,8 @@ internal object Citations {
             val label = match.groupValues[1]
             // `[1](url)` is a link. (`[1]: url` definitions never get here: their lines are copied verbatim.)
             if (next == '(') return false
-            if (normalize(label) in definitions) return false
-            if (next == '[') {
+            if (definitions.isNotEmpty() && normalize(label) in definitions) return false
+            if (definitions.isNotEmpty() && next == '[') {
                 val labelEnd = matchingClose(end, '[', ']')
                 if (labelEnd >= 0 && normalize(s.substring(end + 1, labelEnd)) in definitions) return false
             }
@@ -237,12 +249,13 @@ internal object Citations {
     private val Autolink = Regex("""<[A-Za-z][A-Za-z0-9+.\-]{1,31}:[^\s<>]*>""")
     private val DefinitionLine = Regex("""^ {0,3}\[[^\]]+]:""")
     private val DefinitionLabel = Regex("""^ {0,3}\[([^\]]+)]:""", RegexOption.MULTILINE)
+    private val Whitespace = Regex("""\s+""")
     private val ListMarker = Regex("""^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)""")
 
     private fun referenceLabels(markdown: String): Set<String> =
-        DefinitionLabel.findAll(markdown).mapTo(HashSet()) { normalize(it.groupValues[1]) }
+        if ("]:" !in markdown) emptySet() else DefinitionLabel.findAll(markdown).mapTo(HashSet()) { normalize(it.groupValues[1]) }
 
-    private fun normalize(label: String) = label.trim().replace(Regex("""\s+"""), " ").lowercase()
+    private fun normalize(label: String) = label.trim().replace(Whitespace, " ").lowercase()
 
     private fun String.leadingIndent(): Int {
         var width = 0

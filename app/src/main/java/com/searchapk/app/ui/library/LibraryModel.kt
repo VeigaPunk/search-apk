@@ -131,8 +131,21 @@ private val Whitespace = Regex("\\s+")
  * Plain one-line preview of a Markdown answer: code blocks, images, citation markers
  * (`[1]`, `[1, 2]`, `[^3]`, `[1](url)`, `【1】`), headings, quotes, list markers, tables and
  * emphasis are removed; link text is kept; whitespace collapses. Capped at [maxLength] chars.
+ *
+ * A long answer is read only as far as the preview needs: a streaming one is previewed again on
+ * every update, and its opening lines nearly always fill the cap.
  */
 fun answerPreview(markdown: String, maxLength: Int = 280): String {
+    val lineEnd = if (markdown.length > PREVIEW_WINDOW) markdown.lastIndexOf('\n', PREVIEW_WINDOW) else -1
+    val opening = if (lineEnd > 0) plainText(markdown.substring(0, lineEnd)) else ""
+    val text = if (opening.length > maxLength) opening else plainText(markdown)
+    return if (text.length <= maxLength) text else text.take(maxLength).trimEnd() + "…"
+}
+
+/** How much of an answer [answerPreview] reads before it falls back to the whole. */
+private const val PREVIEW_WINDOW = 2_000
+
+private fun plainText(markdown: String): String {
     var text = markdown
     text = FencedCode.replace(text, " ")
     text = Image.replace(text, "")
@@ -148,6 +161,5 @@ fun answerPreview(markdown: String, maxLength: Int = 280): String {
     text = text.replace('|', ' ').replace("`", "")
     text = StrongOrStrike.replace(text, "$2")
     text = Emphasis.replace(text, "$1")
-    text = Whitespace.replace(text, " ").trim()
-    return if (text.length <= maxLength) text else text.take(maxLength).trimEnd() + "…"
+    return Whitespace.replace(text, " ").trim()
 }

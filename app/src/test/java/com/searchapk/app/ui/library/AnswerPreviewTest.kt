@@ -60,6 +60,19 @@ class AnswerPreviewTest {
     }
 
     @Test
+    fun aLongAnswerIsPreviewedLikeItsOpening() {
+        val opening = "## Tides\n\n" + "**Tides** follow the Moon [1].\n".repeat(20)
+        val filler = "More *detail* here [2].\n".repeat(1_000)
+        assertEquals(answerPreview(opening), answerPreview(opening + filler))
+    }
+
+    @Test
+    fun textAfterALongOpeningCodeBlockIsStillFound() {
+        val answer = "```\n" + "code()\n".repeat(1_000) + "```\n\nThe loop runs a thousand times."
+        assertEquals("The loop runs a thousand times.", answerPreview(answer))
+    }
+
+    @Test
     fun headingsGetABoundaryBeforeTheNextParagraph() {
         assertEquals("Short answer. Tides are caused by the Moon.", answerPreview("## Short answer\n\nTides are caused by the Moon."))
     }
