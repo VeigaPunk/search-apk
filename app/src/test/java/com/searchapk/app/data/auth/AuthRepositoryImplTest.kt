@@ -1087,11 +1087,10 @@ class AuthRepositoryImplTest {
         val repo = repo()
 
         repo.signOut(Provider.EXA)
-        withTimeout(2_000) { while (exa.requestsTo("/oauth/revoke").isEmpty()) delay(5) }
 
         assertEquals(
             mapOf("token" to "refresh-0", "token_type_hint" to "refresh_token", "client_id" to "mcp_test"),
-            exa.requestsTo("/oauth/revoke").single().form(),
+            revocation(),
         )
         assertEquals(AuthState.SignedOut, repo.state.value)
         assertEquals(AuthRecord(clients = mapOf(Provider.EXA to exaClient)), store.record)
