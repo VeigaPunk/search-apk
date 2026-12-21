@@ -12,8 +12,13 @@ import com.searchapk.app.core.SearchBackend
 import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Source
+import com.searchapk.app.data.consumeSse
 import com.searchapk.app.data.historyFor
 import com.searchapk.app.data.language.LanguageDirective
+import com.searchapk.app.data.nonBlank
+import com.searchapk.app.data.parseObject
+import com.searchapk.app.data.string
+import com.searchapk.app.data.withResponse
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
@@ -28,9 +33,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.ProducerScope
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -55,7 +58,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import okio.BufferedSource
 
 /**
  * Brave Search backend: Answers over `POST /res/v1/chat/completions` (SSE) and web/news search over
@@ -117,7 +119,7 @@ class BraveBackend(
                     .addQueryParameter("freshness", "${today.minusDays(FRESHNESS_DAYS)}to$today")
                     .addQueryParameter("spellcheck", "false")
                     .build()
-                val items = withResponse(http, getRequest(url, key)) { response ->
+                val items = http.withResponse(getRequest(url, key), ::networkFailure) { response ->
                     if (!response.isSuccessful) throwHttpFailure(response, NEWS_PLAN_REFUSAL_MESSAGE)
                     parseNewsItems(response.body.string())
                 }
@@ -151,9 +153,9 @@ class BraveBackend(
             .header("Accept", ACCEPT_SSE)
             .post(answerBody(request, language).toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
-        withResponse(streamingHttp, httpRequest) { response ->
+        streamingHttp.withResponse(httpRequest, ::networkFailure) { response ->
             if (!response.isSuccessful) throwChatFailure(response, languageSent = language != null)
-            consumeSse(response.body.source()) { payload -> handlePayload(payload, state) }
+            response.body.source().consumeSse { payload -> handlePayload(payload, state) }
         }
         for (piece in state.parser.finish()) handlePiece(piece, state)
         if (state.blindspots.isNotEmpty()) {
@@ -240,7 +242,7 @@ class BraveBackend(
 
     private suspend fun ProducerScope<AnswerEvent>.handlePayload(payload: String, state: AnswerState) {
         if (payload.isBlank() || payload == DONE) return
-        val chunk = parseJsonObject(payload) ?: return
+        val chunk = json.parseObject(payload) ?: return
         val error = chunk["error"] as? JsonObject
         if (error != null) throwStreamFailure(error, state)
         val choices = chunk["choices"] as? JsonArray ?: return
@@ -291,7 +293,7 @@ class BraveBackend(
             .addQueryParameter("result_filter", "web")
             .apply { searchLang(request.language.code)?.let { addQueryParameter("search_lang", it) } }
             .build()
-        val results = withResponse(http, getRequest(url, key)) { response ->
+        val results = http.withResponse(getRequest(url, key), ::networkFailure) { response ->
             if (!response.isSuccessful) throwHttpFailure(response, FALLBACK_PLAN_REFUSAL_MESSAGE)
             parseWebSources(response.body.string())
         }
@@ -359,7 +361,7 @@ class BraveBackend(
         .trim()
 
     private fun parseWebSources(body: String): List<Source> {
-        val results = ((parseJsonObject(body)?.get("web") as? JsonObject)?.get("results") as? JsonArray)
+        val results = ((json.parseObject(body)?.get("web") as? JsonObject)?.get("results") as? JsonArray)
             ?: return emptyList()
         return results.mapNotNull { element ->
             val result = element as? JsonObject ?: return@mapNotNull null
@@ -379,7 +381,7 @@ class BraveBackend(
 
     /** A body without a `results` array (a captive portal's page, say) is an error, not an empty feed. */
     private fun parseNewsItems(body: String): List<DiscoverItem> {
-        val results = parseJsonObject(body)?.get("results") as? JsonArray
+        val results = json.parseObject(body)?.get("results") as? JsonArray
             ?: throw SearchException(SearchException.Kind.SERVER, UNREADABLE_MESSAGE)
         return results.mapNotNull { element ->
             val result = element as? JsonObject ?: return@mapNotNull null
@@ -510,7 +512,7 @@ class BraveBackend(
         detail?.trim()?.take(MAX_ERROR_DETAIL)?.takeIf { it.isNotEmpty() } ?: UNKNOWN_MESSAGE
 
     private fun braveError(body: String?): BraveError {
-        val root = body?.let(::parseJsonObject) ?: return BraveError(null, null, null)
+        val root = body?.let(json::parseObject) ?: return BraveError(null, null, null)
         val error = root["error"] as? JsonObject
         if (error != null) {
             return BraveError(
@@ -528,72 +530,6 @@ class BraveBackend(
 
     private fun intValue(primitive: JsonPrimitive): Int? =
         primitive.intOrNull ?: primitive.content.trim().toIntOrNull()
-
-    private fun parseJsonObject(text: String): JsonObject? =
-        runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject
-
-    /**
-     * Executes [request] on [Dispatchers.IO] and runs [handle] in a child coroutine so cancelling the
-     * caller cancels the OkHttp call (and the blocking body read) instead of waiting for the next chunk.
-     */
-    private suspend fun <T> withResponse(
-        client: OkHttpClient,
-        request: Request,
-        handle: suspend (Response) -> T,
-    ): T = coroutineScope {
-        val call = client.newCall(request)
-        val work = async(Dispatchers.IO) {
-            val response = try {
-                call.execute()
-            } catch (error: IOException) {
-                currentCoroutineContext().ensureActive()
-                throw networkFailure(error)
-            }
-            try {
-                handle(response)
-            } catch (error: IOException) {
-                currentCoroutineContext().ensureActive()
-                throw networkFailure(error)
-            } finally {
-                response.close()
-            }
-        }
-        try {
-            work.await()
-        } finally {
-            call.cancel()
-        }
-    }
-
-    /** Minimal SSE reader: dispatches each `data:` event payload (comments and other fields are ignored). */
-    private suspend fun consumeSse(
-        source: BufferedSource,
-        onPayload: suspend (String) -> Unit,
-    ) {
-        val data = StringBuilder()
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val line = source.readUtf8Line() ?: break
-            if (line.isEmpty()) {
-                if (data.isNotEmpty()) {
-                    val payload = data.toString()
-                    data.setLength(0)
-                    if (payload == DONE) return
-                    onPayload(payload)
-                }
-                continue
-            }
-            if (line.startsWith(":")) continue
-            val colon = line.indexOf(':')
-            val field = if (colon >= 0) line.substring(0, colon) else line
-            if (field != "data") continue
-            var value = if (colon >= 0) line.substring(colon + 1) else ""
-            if (value.startsWith(' ')) value = value.substring(1)
-            if (data.isNotEmpty()) data.append('\n')
-            data.append(value)
-        }
-        if (data.isNotEmpty()) onPayload(data.toString())
-    }
 
     private fun composeQuery(request: AskRequest): String {
         if (request.history.isEmpty()) return request.query.take(MAX_QUERY_LENGTH)
@@ -969,12 +905,6 @@ private val EMPHASIS_ASTERISK = Regex("""(?<!\s)\*|\*(?!\s)""")
 
 /** An underscore that is not inside a word, so Markdown could read it as emphasis. */
 private val EMPHASIS_UNDERSCORE = Regex("""(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])""")
-
-private fun JsonObject.string(name: String): String? =
-    (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
-
-private fun JsonObject.nonBlank(name: String): String? =
-    string(name)?.trim()?.takeIf { it.isNotEmpty() }
 
 /** Text the app itself writes into an answer, in one language. */
 private class AppText(val knowledgeGaps: String, val fallbackIntro: String, val fallbackNoResults: String)
