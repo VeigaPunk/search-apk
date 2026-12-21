@@ -30,7 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Library: saved threads grouped by recency, a title/question filter, and delete with undo.
+ * Library: saved threads grouped by recency, a title, question and answer filter, and delete with undo.
  * A delete hides the thread immediately but only touches the repository when Undo expires. The
  * undo window lives here, not in the screen, so a rotation neither ends it nor drops its Undo.
  */

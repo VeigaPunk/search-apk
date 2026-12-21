@@ -8,7 +8,7 @@ An independent, unofficial Android client for three search and answer services: 
 <li>Fast, Search, Pro and Research modes, and a source focus</li>
 <li>Answers in the language of your question</li>
 <li>Discover: a news feed by topic</li>
-<li>Library: saved threads, searchable and stored only on the device</li>
+<li>Library: saved threads, searchable down to the answers and stored only on the device</li>
 <li>Export kept answers as Markdown, PDF or plain text, each labelled with its AI provider</li>
 <li>Light and dark themes</li>
 </ul>

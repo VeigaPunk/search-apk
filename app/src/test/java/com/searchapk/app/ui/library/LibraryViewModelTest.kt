@@ -160,6 +160,25 @@ class LibraryViewModelTest {
     }
 
     @Test
+    fun searchFindsTextInAnswersAndShowsWhereItWas() = runTest {
+        val answer = "## Overview\n\nCities differ in many small ways that matter to visitors.\n\n" +
+            "The **Monserrate** loop near [Sintra](https://a.test/hidden) is the standout [1].\n\n```kotlin\nval trail = 1\n```\n"
+        val vm = viewModel(FakeThreads(listOf(thread("a", "Day trips", at(2025, 11, 21, 8), answer = answer))))
+        fun preview(query: String): String? {
+            vm.onQueryChange(query)
+            return vm.state.value.sections.singleOrNull()?.rows?.single()?.preview
+        }
+
+        // Markup inside the phrase does not hide it.
+        assertEquals("…visitors. The Monserrate loop near Sintra is the standout. val trail = 1", preview(" monserrate  LOOP "))
+        assertTrue(preview("val trail")!!.contains("val trail = 1"))
+        assertEquals("Overview. Cities differ", preview("cities")!!.take(23))
+        // A title match keeps the usual preview, and text the reader never sees does not match.
+        assertTrue(preview("day trips")!!.startsWith("Overview. Cities"))
+        assertEquals(null, preview("hidden"))
+    }
+
+    @Test
     fun searchIsRestoredFromSavedState() = runTest {
         val repo = FakeThreads(listOf(thread("a", "Tides", at(2025, 11, 21, 8)), thread("b", "Rust traits", at(2025, 11, 21, 7))))
         val saved = SavedStateHandle()

@@ -64,7 +64,7 @@ the device. Provider use and any charges are governed by your account or plan.
 4. **Discover.** Pick a news topic and pull to refresh. Tapping a story asks
    `Tell me about: <title>` with News focus, which spends a provider request; the
    small open icon opens the publisher's page.
-5. **Library.** Search saved threads by title or question, swipe to delete with Undo,
+5. **Library.** Search threads by title, question or answer, swipe to delete with Undo,
    or use the row menu. A session-only thread is marked **Not saved**.
 6. **Export.** A thread's overflow menu exports kept answers as Markdown, PDF (A4)
    or plain text through the system file picker; **Share thread** shares the same kept
