@@ -1100,11 +1100,12 @@ class AuthRepositoryImplTest {
     @Test
     fun hangingRevokeCannotPreventLocalSignOut() = runTest {
         val hanging = MockWebServer().apply { start() }
+        val release = CountDownLatch(1)
         try {
             hanging.enqueue(MockResponse.Builder().code(200).body(object : MockResponseBody {
                 override val contentLength: Long = -1
                 override fun writeTo(sink: okio.BufferedSink) {
-                    Thread.sleep(20_000)
+                    release.await(20, TimeUnit.SECONDS)
                 }
             }).build())
             store.record = signedIn(expiresAt = now + 3_600_000, revocationEndpoint = hanging.url("/revoke").toString())
@@ -1119,6 +1120,7 @@ class AuthRepositoryImplTest {
             assertNull(store.record.apiKey)
             assertEquals(SearchException.Kind.UNAUTHORIZED, failure { repo.credential() }.kind)
         } finally {
+            release.countDown() // The server waits only so long for an answer under way before it fails to close.
             hanging.close()
         }
     }
