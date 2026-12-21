@@ -130,7 +130,12 @@ internal class ThreadCallbacks(
 /** One LazyColumn item. A turn is split into several so long threads stay cheap to scroll. */
 private enum class RowKind { DIVIDER, QUESTION, PROGRESS, SOURCES, SKELETON, ANSWER, IMAGES, ERROR, STOPPED, ACTIONS, RELATED }
 
-private class PageRow(val kind: RowKind, val turn: Turn, val lastTurn: Boolean = false) {
+/**
+ * Compared by value, so while an answer streams the rows of the other turns are skipped. Immutable
+ * because a [Turn] is: its lists are replaced, never changed.
+ */
+@Immutable
+private data class PageRow(val kind: RowKind, val turn: Turn, val lastTurn: Boolean = false) {
     val key: String = rowKey(kind, turn.id)
 }
 
@@ -496,7 +501,7 @@ private fun LazyItemScope.PageRowContent(
             callbacks.onOpenLink,
             modifier,
         )
-        RowKind.IMAGES -> ImageStrip(turn.sources.filter { !it.image.isNullOrBlank() }, openSource, modifier)
+        RowKind.IMAGES -> ImageStrip(remember(turn.sources) { turn.sources.filter { !it.image.isNullOrBlank() } }, openSource, modifier)
         RowKind.ERROR -> ErrorNotice(
             message = turn.error ?: "Something went wrong while answering.",
             modifier = modifier.padding(horizontal = PageMargin).padding(top = 16.dp),
