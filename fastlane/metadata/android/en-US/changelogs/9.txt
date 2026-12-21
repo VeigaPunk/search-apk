@@ -1,0 +1,6 @@
+- Rewrite an answer with another provider you are signed in to, or try one after a failure
+- "Ask Search" in the share sheet and text-selection menu; nothing is sent until you tap Send
+- Library search also looks inside answers
+- Smoother long answers while they stream, and a smaller download
+- Code in lists no longer loses text such as [7], on screen or in exports
+- Source images that fail to load no longer leave blank tiles
