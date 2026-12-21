@@ -17,6 +17,7 @@ app/src/main/java/com/searchapk/app/
   ui/nav/                                       AppNavHost (auth gating, tabs, routes), LocalAppContainer
   data/RoutingBackend.kt                        routes a call to its turn's or active provider
   data/ProviderHistory.kt                       filters answers out of cross-provider history
+  data/ProviderHttp.kt                          cancellable calls, SSE and JSON helpers of the backends
   data/language/                                the answer-language resolver and directive,
                                                 LanguageReader, LanguageGuardBackend
   data/PublishedInstant.kt                      publication-date parsing

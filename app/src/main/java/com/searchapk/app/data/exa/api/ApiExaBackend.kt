@@ -12,21 +12,21 @@ import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.Focus
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Source
+import com.searchapk.app.data.consumeSse
 import com.searchapk.app.data.historyFor
 import com.searchapk.app.data.language.LanguageDirective
+import com.searchapk.app.data.nonBlank
+import com.searchapk.app.data.parseObject
 import com.searchapk.app.data.publishedInstant
+import com.searchapk.app.data.string
+import com.searchapk.app.data.withResponse
 import java.io.IOException
 import java.time.Instant
-import java.time.LocalDate
-import java.time.OffsetDateTime
-import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.ProducerScope
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.ensureActive
@@ -50,7 +50,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import okio.BufferedSource
 
 /**
  * Exa backend for the API-key route: `POST /answer` (SSE) for answers and
@@ -116,7 +115,7 @@ class ApiExaBackend(
         }.toString()
         var textSeen = false
         withApiKeyRequest(streamingHttp, ANSWER_PATH, body, ACCEPT_SSE) { response ->
-            consumeSse(response.body.source()) { payload ->
+            response.body.source().consumeSse { payload ->
                 textSeen = handleAnswerPayload(payload, textSeen)
             }
         }
@@ -129,7 +128,7 @@ class ApiExaBackend(
         textSeen: Boolean,
     ): Boolean {
         if (payload.isBlank() || payload == "[DONE]") return textSeen
-        val chunk = parseJsonObject(payload) ?: return textSeen
+        val chunk = json.parseObject(payload) ?: return textSeen
         if (chunk.string("tag") == "ERROR") throw errorChunkFailure(chunk)
 
         var seenText = textSeen
@@ -196,7 +195,7 @@ class ApiExaBackend(
         while (true) {
             val request = postRequest(path, key, body, accept)
             try {
-                return withResponse(client, request) { response ->
+                return client.withResponse(request, ::networkFailure) { response ->
                     if (response.code == 401) throw UnauthorizedSignal()
                     if (!response.isSuccessful) throw httpFailure(response)
                     handle(response)
@@ -208,40 +207,6 @@ class ApiExaBackend(
                 key = current
                 retried = true
             }
-        }
-    }
-
-    /**
-     * Executes [request] on [Dispatchers.IO] and runs [handle] in a child
-     * coroutine so cancelling the caller cancels the OkHttp call (and the
-     * blocking body read) instead of waiting for the next network chunk.
-     */
-    private suspend fun <T> withResponse(
-        client: OkHttpClient,
-        request: Request,
-        handle: suspend (Response) -> T,
-    ): T = coroutineScope {
-        val call = client.newCall(request)
-        val work = async(Dispatchers.IO) {
-            val response = try {
-                call.execute()
-            } catch (error: IOException) {
-                currentCoroutineContext().ensureActive()
-                throw networkFailure(error)
-            }
-            try {
-                handle(response)
-            } catch (error: IOException) {
-                currentCoroutineContext().ensureActive()
-                throw networkFailure(error)
-            } finally {
-                response.close()
-            }
-        }
-        try {
-            work.await()
-        } finally {
-            call.cancel()
         }
     }
 
@@ -268,42 +233,10 @@ class ApiExaBackend(
             .post(body.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-    /**
-     * Minimal SSE reader: dispatches each `data:` event payload (comments and
-     * other fields are ignored), which is enough for Exa's one-JSON-per-event stream.
-     */
-    private suspend fun consumeSse(
-        source: BufferedSource,
-        onPayload: suspend (String) -> Unit,
-    ) {
-        val data = StringBuilder()
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val line = source.readUtf8Line() ?: break
-            if (line.isEmpty()) {
-                if (data.isNotEmpty()) {
-                    val payload = data.toString()
-                    data.setLength(0)
-                    if (payload == "[DONE]") return
-                    onPayload(payload)
-                }
-                continue
-            }
-            if (line.startsWith(":")) continue
-            val colon = line.indexOf(':')
-            val field = if (colon >= 0) line.substring(0, colon) else line
-            if (field != "data") continue
-            var value = if (colon >= 0) line.substring(colon + 1) else ""
-            if (value.startsWith(' ')) value = value.substring(1)
-            if (data.isNotEmpty()) data.append('\n')
-            data.append(value)
-        }
-        if (data.isNotEmpty() && data.toString() != "[DONE]") onPayload(data.toString())
-    }
     private fun citationSource(element: JsonElement): Source? {
         val citation = element as? JsonObject ?: return null
-        val url = citation.string("url")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val title = citation.string("title")?.trim()?.takeIf { it.isNotEmpty() } ?: url
+        val url = citation.nonBlank("url") ?: return null
+        val title = citation.nonBlank("title") ?: url
         val snippet = citation.string("text")?.trim()?.take(MAX_SNIPPET)?.takeIf { it.isNotEmpty() }
         return Source(
             url = url,
@@ -346,10 +279,10 @@ class ApiExaBackend(
     }
 
     private fun parseErrorText(body: String): String? =
-        parseJsonObject(body)?.string("error")?.trim()?.take(200)?.takeIf { it.isNotEmpty() }
+        json.parseObject(body)?.string("error")?.trim()?.take(200)?.takeIf { it.isNotEmpty() }
 
     private fun parseRelatedQuestions(body: String): List<String> {
-        val answer = parseJsonObject(body)?.let { it["answer"] as? JsonObject } ?: return emptyList()
+        val answer = json.parseObject(body)?.let { it["answer"] as? JsonObject } ?: return emptyList()
         val questions = answer["questions"] as? JsonArray ?: return emptyList()
         return questions.mapNotNull { element ->
             (element as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
@@ -358,12 +291,12 @@ class ApiExaBackend(
 
     /** A body without a `results` array (a captive portal's page, say) is an error, not an empty feed. */
     private fun parseSearchResults(body: String): List<DiscoverItem> {
-        val results = parseJsonObject(body)?.get("results") as? JsonArray
+        val results = json.parseObject(body)?.get("results") as? JsonArray
             ?: throw SearchException(SearchException.Kind.SERVER, UNREADABLE_MESSAGE)
         return results.mapNotNull { element ->
             val result = element as? JsonObject ?: return@mapNotNull null
-            val title = result.string("title")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-            val url = result.string("url")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val title = result.nonBlank("title") ?: return@mapNotNull null
+            val url = result.nonBlank("url") ?: return@mapNotNull null
             DiscoverItem(
                 title = title,
                 url = url,
@@ -374,9 +307,6 @@ class ApiExaBackend(
             )
         }
     }
-
-    private fun parseJsonObject(text: String): JsonObject? =
-        runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject
 
     /**
      * `query` is Exa's retrieval query as well as the question, and its sources come back in the
@@ -524,9 +454,3 @@ class ApiExaBackend(
         val JSON_MEDIA_TYPE = "application/json".toMediaType()
     }
 }
-
-private fun JsonObject.string(name: String): String? =
-    (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
-
-private fun JsonObject.nonBlank(name: String): String? =
-    string(name)?.trim()?.takeIf { it.isNotEmpty() }

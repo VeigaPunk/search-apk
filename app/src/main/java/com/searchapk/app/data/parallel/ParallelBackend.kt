@@ -12,13 +12,18 @@ import com.searchapk.app.core.SearchBackend
 import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Source
+import com.searchapk.app.data.consumeSse
 import com.searchapk.app.data.historyFor
 import com.searchapk.app.data.language.LanguageDirective
+import com.searchapk.app.data.nonBlank
+import com.searchapk.app.data.parseObject
+import com.searchapk.app.data.publishedInstant
+import com.searchapk.app.data.string
 import com.searchapk.app.data.threads.stripHistoryCitations
+import com.searchapk.app.data.withResponse
 import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
-import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -50,7 +55,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import okio.BufferedSource
 
 /**
  * Parallel backend for the API-key and OAuth routes: `POST /v1/responses` (SSE) for answers and
@@ -126,7 +130,7 @@ class ParallelBackend(
                 related = turnScope.async { fetchRelatedQuestions(request) }
             }
             val state = AnswerState()
-            consumeSse(response.body.source()) { payload ->
+            response.body.source().consumeSse { payload ->
                 handleAnswerPayload(payload, state)
             }
             flushAnswer(state)
@@ -263,7 +267,7 @@ class ParallelBackend(
 
     private suspend fun ProducerScope<AnswerEvent>.handleAnswerPayload(payload: String, state: AnswerState) {
         if (payload.isBlank() || payload == "[DONE]") return
-        val event = parseJsonObject(payload) ?: return
+        val event = json.parseObject(payload) ?: return
 
         when (event.string("type")) {
             "response.output_item.added" -> {
@@ -438,7 +442,7 @@ class ParallelBackend(
         while (true) {
             val request = postRequest(path, credential.secret(), body, accept)
             try {
-                return withResponse(client, request) { response ->
+                return client.withResponse(request, ::networkFailure) { response ->
                     if (response.code == 401) throw UnauthorizedSignal()
                     if (!response.isSuccessful) throw httpFailure(response)
                     handle(response)
@@ -450,40 +454,6 @@ class ParallelBackend(
                 credential = current
                 retried = true
             }
-        }
-    }
-
-    /**
-     * Executes [request] on [Dispatchers.IO] and runs [handle] in a child
-     * coroutine so cancelling the caller cancels the OkHttp call (and the
-     * blocking body read) instead of waiting for the next network chunk.
-     */
-    private suspend fun <T> withResponse(
-        client: OkHttpClient,
-        request: Request,
-        handle: suspend (Response) -> T,
-    ): T = coroutineScope {
-        val call = client.newCall(request)
-        val work = async(Dispatchers.IO) {
-            val response = try {
-                call.execute()
-            } catch (error: IOException) {
-                currentCoroutineContext().ensureActive()
-                throw networkFailure(error)
-            }
-            try {
-                handle(response)
-            } catch (error: IOException) {
-                currentCoroutineContext().ensureActive()
-                throw networkFailure(error)
-            } finally {
-                response.close()
-            }
-        }
-        try {
-            work.await()
-        } finally {
-            call.cancel()
         }
     }
 
@@ -510,40 +480,6 @@ class ParallelBackend(
             .header("Accept", accept)
             .post(body.toRequestBody(JSON_MEDIA_TYPE))
             .build()
-
-    /**
-     * Minimal SSE reader: dispatches each `data:` event payload (comments and
-     * other fields are ignored). Parallel names every event and repeats the
-     * type inside the data JSON, which is what the handler reads.
-     */
-    private suspend fun consumeSse(
-        source: BufferedSource,
-        onPayload: suspend (String) -> Unit,
-    ) {
-        val data = StringBuilder()
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val line = source.readUtf8Line() ?: break
-            if (line.isEmpty()) {
-                if (data.isNotEmpty()) {
-                    val payload = data.toString()
-                    data.setLength(0)
-                    if (payload == "[DONE]") return
-                    onPayload(payload)
-                }
-                continue
-            }
-            if (line.startsWith(":")) continue
-            val colon = line.indexOf(':')
-            val field = if (colon >= 0) line.substring(0, colon) else line
-            if (field != "data") continue
-            var value = if (colon >= 0) line.substring(colon + 1) else ""
-            if (value.startsWith(' ')) value = value.substring(1)
-            if (data.isNotEmpty()) data.append('\n')
-            data.append(value)
-        }
-        if (data.isNotEmpty() && data.toString() != "[DONE]") onPayload(data.toString())
-    }
 
     private fun instructions(request: AskRequest): String = buildString {
         // Parallel prepends the instructions to the request, so the language is named before the English scaffolding and again after it.
@@ -617,16 +553,16 @@ class ParallelBackend(
     }
 
     private fun parseErrorMessage(body: String): String? {
-        val root = parseJsonObject(body) ?: return null
+        val root = json.parseObject(body) ?: return null
         val nested = root["error"] as? JsonObject
         return (nested?.nonBlank("message") ?: root.nonBlank("message") ?: root.nonBlank("error"))
             ?.take(MAX_ERROR_LENGTH)
     }
 
     private fun parseRelatedQuestions(body: String): List<String> {
-        val root = parseJsonObject(body) ?: return emptyList()
+        val root = json.parseObject(body) ?: return emptyList()
         val raw = root.nonBlank("output_text") ?: messageOutputText(root) ?: return emptyList()
-        val payload = parseJsonObject(raw) ?: return emptyList()
+        val payload = json.parseObject(raw) ?: return emptyList()
         val questions = payload["questions"] as? JsonArray ?: return emptyList()
         return questions.mapNotNull { element ->
             (element as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -652,12 +588,12 @@ class ParallelBackend(
 
     /** A body without a `results` array (a captive portal's page, say) is an error, not an empty feed. */
     private fun parseSearchResults(body: String): List<DiscoverItem> {
-        val results = parseJsonObject(body)?.get("results") as? JsonArray
+        val results = json.parseObject(body)?.get("results") as? JsonArray
             ?: throw SearchException(SearchException.Kind.SERVER, UNREADABLE_MESSAGE)
         return results.mapNotNull { element ->
             val result = element as? JsonObject ?: return@mapNotNull null
-            val title = result.string("title")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-            val url = result.string("url")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val title = result.nonBlank("title") ?: return@mapNotNull null
+            val url = result.nonBlank("url") ?: return@mapNotNull null
             DiscoverItem(
                 title = title,
                 url = url,
@@ -712,16 +648,6 @@ class ParallelBackend(
         DiscoverTopic.CULTURE -> listOf("arts culture news", "entertainment news")
         DiscoverTopic.SPORTS -> listOf("sports news", "sports results")
     }
-
-    private fun publishedInstant(value: String?): Instant? {
-        if (value.isNullOrBlank()) return null
-        return runCatching { Instant.parse(value) }.getOrNull()
-            ?: runCatching { OffsetDateTime.parse(value).toInstant() }.getOrNull()
-            ?: runCatching { LocalDate.parse(value).atStartOfDay(ZoneOffset.UTC).toInstant() }.getOrNull()
-    }
-
-    private fun parseJsonObject(text: String): JsonObject? =
-        runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject
 
     private fun mapFailure(error: Throwable): Throwable = when {
         error is CancellationException -> error
@@ -849,12 +775,6 @@ class ParallelBackend(
         )
     }
 }
-
-private fun JsonObject.string(name: String): String? =
-    (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
-
-private fun JsonObject.nonBlank(name: String): String? =
-    string(name)?.trim()?.takeIf { it.isNotEmpty() }
 
 private fun JsonObject.primitiveText(name: String): String? =
     (this[name] as? JsonPrimitive)?.content?.takeIf { it != "null" }
