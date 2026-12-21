@@ -28,7 +28,7 @@ fun recencyGroup(epochMillis: Long, nowMillis: Long, zone: ZoneId): RecencyGroup
 data class LibraryRow(
     val id: String,
     val title: String,
-    /** One line of plain text: the latest answer without Markdown or citation markers. */
+    /** One line of plain text: the latest answer without Markdown or citation markers, or where a search found its text. */
     val preview: String,
     val timeLabel: String,
     val sourceCount: Int,
@@ -52,9 +52,38 @@ data class LibraryUiState(
 
 /**
  * The parts of a row that depend only on the thread, so they can be cached per `updatedAt`;
- * [searchText] is the lower-cased title and questions the search field matches against.
+ * [searchText] is the lower-cased title and questions the search field matches against first.
  */
-internal class RowContent(val title: String, val preview: String, val sourceCount: Int, val streaming: Boolean, val searchText: String)
+internal class RowContent(
+    val title: String,
+    val preview: String,
+    val sourceCount: Int,
+    val streaming: Boolean,
+    val searchText: String,
+    private val answers: List<String>,
+) {
+    private val plainAnswers = arrayOfNulls<String>(answers.size)
+
+    /** The text around [needle] in the newest answer that has it, or null. */
+    fun excerpt(needle: String): String? {
+        val firstWord = needle.substringBefore(' ')
+        for (i in answers.indices.reversed()) {
+            // Markdown is only taken out of answers that can match, and once for each.
+            if (!answers[i].contains(firstWord, ignoreCase = true)) continue
+            val text = plainAnswers[i] ?: plainText(answers[i], keepCode = true).also { plainAnswers[i] = it }
+            val at = text.indexOf(needle, ignoreCase = true)
+            if (at >= 0) return text.excerptAt(at, needle.length)
+        }
+        return null
+    }
+}
+
+/** Starts a little before [at], at a word, so a one-line preview still shows the match. */
+private fun String.excerptAt(at: Int, length: Int): String {
+    val from = if (at <= EXCERPT_LEAD) 0 else indexOf(' ', at - EXCERPT_LEAD).let { if (it in 0 until at) it + 1 else at }
+    val to = minOf(this.length, at + length + EXCERPT_TAIL)
+    return (if (from > 0) "…" else "") + substring(from, to).trimEnd() + if (to < this.length) "…" else ""
+}
 
 internal fun rowContent(thread: SearchThread): RowContent {
     val last = thread.turns.lastOrNull()
@@ -71,7 +100,7 @@ internal fun rowContent(thread: SearchThread): RowContent {
         append(title.lowercase())
         thread.turns.forEach { append('\n').append(it.query.lowercase()) }
     }
-    return RowContent(title, preview, sourceCount, streaming, searchText)
+    return RowContent(title, preview, sourceCount, streaming, searchText, thread.turns.map { it.answer })
 }
 
 /** Whether any of [thread]'s turns is kept; a thread with none lives only until the app closes. */
@@ -79,7 +108,7 @@ internal fun keepsThread(thread: SearchThread, settings: AppSettings): Boolean =
     thread.turns.any { settings.savesHistory(it.provider) }
 
 /**
- * Groups [threads] (filtered by [query] over titles and questions) into recency sections, newest
+ * Groups [threads] (filtered by [query] over titles, questions and answers) into recency sections, newest
  * first; [settings] decides which rows are marked as not saved.
  */
 internal fun buildLibrary(
@@ -90,16 +119,16 @@ internal fun buildLibrary(
     settings: AppSettings,
     content: (SearchThread) -> RowContent = ::rowContent,
 ): LibraryUiState {
-    val needle = query.trim().lowercase()
+    val needle = Whitespace.replace(query, " ").trim().lowercase()
     val sections = threads
         .sortedByDescending { it.updatedAt }
         .mapNotNull { thread ->
             val c = content(thread)
-            if (needle.isNotEmpty() && needle !in c.searchText) return@mapNotNull null
+            val preview = if (needle.isEmpty() || needle in c.searchText) c.preview else c.excerpt(needle) ?: return@mapNotNull null
             recencyGroup(thread.updatedAt, nowMillis, zone) to LibraryRow(
                 id = thread.id,
                 title = c.title,
-                preview = c.preview,
+                preview = preview,
                 timeLabel = relativeTime(thread.updatedAt, nowMillis, zone),
                 sourceCount = c.sourceCount,
                 streaming = c.streaming,
@@ -113,6 +142,7 @@ internal fun buildLibrary(
 }
 
 private val FencedCode = Regex("```[\\s\\S]*?(?:```|$)")
+private val FenceLine = Regex("(?m)^\\s*(?:```|~~~).*$")
 private val Image = Regex("!\\[[^\\]]*]\\([^)]*\\)")
 private val LinkedCitation = Regex("\\s*\\[\\^?\\d+]\\([^)]*\\)")
 private val Link = Regex("\\[([^\\]]+)]\\([^)]*\\)")
@@ -145,9 +175,12 @@ fun answerPreview(markdown: String, maxLength: Int = 280): String {
 /** How much of an answer [answerPreview] reads before it falls back to the whole. */
 private const val PREVIEW_WINDOW = 2_000
 
-private fun plainText(markdown: String): String {
+private const val EXCERPT_LEAD = 16
+private const val EXCERPT_TAIL = 200
+
+private fun plainText(markdown: String, keepCode: Boolean = false): String {
     var text = markdown
-    text = FencedCode.replace(text, " ")
+    text = (if (keepCode) FenceLine else FencedCode).replace(text, " ")
     text = Image.replace(text, "")
     text = LinkedCitation.replace(text, "")
     text = Link.replace(text, "$1")

@@ -27,10 +27,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CollectionsBookmark
@@ -185,7 +187,7 @@ private fun LibraryContent(
                 state.noMatches -> EmptyNotice(
                     icon = { Icon(Icons.Outlined.SearchOff, contentDescription = null, tint = it, modifier = Modifier.size(26.dp)) },
                     title = "No matches for “${query.trim()}”",
-                    body = "Try another word from a thread's title or question.",
+                    body = "Try another word from a thread's title, questions or answers.",
                 )
                 else -> ThreadList(state.sections, onOpen, onDelete)
             }
@@ -219,7 +221,8 @@ private fun SearchField(query: String, onQueryChange: (String) -> Unit, modifier
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
             decorationBox = { inner ->
-                Box(contentAlignment = Alignment.CenterStart) {
+                // The field is as tall as the bar, so a tap anywhere beside the icon starts typing.
+                Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) {
                         Text("Search your threads", style = MaterialTheme.typography.bodyLarge, color = colors.textSubtle, maxLines = 1)
                     }
@@ -245,7 +248,7 @@ private fun ThreadList(sections: List<LibrarySection>, onOpen: (String) -> Unit,
                     section.group.label,
                     style = MaterialTheme.typography.labelMedium,
                     color = AppTheme.colors.textSubtle,
-                    modifier = Modifier.animateItem().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 4.dp),
+                    modifier = Modifier.animateItem().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 4.dp).semantics { heading() },
                 )
             }
             items(section.rows, key = { it.id }, contentType = { "thread" }) { row ->
@@ -398,7 +401,8 @@ private fun StreamingDot() {
 private fun EmptyNotice(icon: @Composable (Color) -> Unit, title: String, body: String) {
     val colors = AppTheme.colors
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 40.dp).padding(bottom = 56.dp),
+        // Scrolls when the keyboard or a large font leaves less room than the text needs.
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 40.dp).padding(bottom = 56.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
