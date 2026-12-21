@@ -1,5 +1,6 @@
 package com.searchapk.app.ui.thread
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -24,6 +25,7 @@ import com.searchapk.app.core.Source
 import com.searchapk.app.ui.theme.AppTheme
 import androidx.compose.ui.text.style.TextOverflow
 import com.mikepenz.markdown.annotator.annotatorSettings
+import com.mikepenz.markdown.compose.MarkdownElement
 import com.mikepenz.markdown.compose.components.markdownComponents
 import com.mikepenz.markdown.compose.elements.LocalTableRowIndex
 import com.mikepenz.markdown.compose.elements.MarkdownTable
@@ -127,6 +129,7 @@ internal fun AnswerMarkdown(
     // Parse the first render synchronously: an answer scrolled back into view then has its full
     // height at once instead of popping in. Later updates (streaming) parse off the main thread.
     val markdownState = rememberMarkdownState(text, retainState = true, immediate = true)
+    val markdownBlocks = remember { MarkdownBlocks() }
 
     CompositionLocalProvider(LocalUriHandler provides uriHandler) {
         Markdown(
@@ -181,6 +184,12 @@ internal fun AnswerMarkdown(
             imageTransformer = NoRemoteImages,
             annotator = annotator,
             extendedSpans = extendedSpans,
+            success = { state, components, contentModifier ->
+                val blocks = remember(state) { markdownBlocks.update(state.node, state.content, markdownState.links.value) }
+                Column(contentModifier) {
+                    blocks.forEach { MarkdownElement(it.node, components, it.content) }
+                }
+            },
         )
     }
 }
