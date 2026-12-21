@@ -58,12 +58,18 @@ internal fun openLink(context: Context, url: String, colors: AppColors): Boolean
     }
 }
 
-internal fun shareText(context: Context, subject: String, text: String) {
+/** Offers [text] to other apps. False when it is too long to hand over (an intent carries about 500,000 characters). */
+internal fun shareText(context: Context, subject: String, text: String): Boolean {
     val send = Intent(Intent.ACTION_SEND)
         .setType("text/plain")
         .putExtra(Intent.EXTRA_SUBJECT, subject)
         .putExtra(Intent.EXTRA_TEXT, text)
-    context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    return try {
+        context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    } catch (_: RuntimeException) {
+        false
+    }
 }
 
 /** Answer (citation markers kept) followed by the numbered source list the markers refer to. */
