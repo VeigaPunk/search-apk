@@ -72,6 +72,14 @@ class CitationsTest {
     }
 
     @Test
+    fun `paragraphs inside a list item are cited and its code is left alone`() {
+        assertEquals("1. Item ${cite(1)}\n\n    More ${cite(2)}\n", linkify("1. Item [1]\n\n    More [2]\n"))
+        assertEquals("- Item\n\n      code[2]\n", linkify("- Item\n\n      code[2]\n"))
+        assertEquals("- A\n    - B\n\n      More ${cite(3)}\n", linkify("- A\n    - B\n\n      More [3]\n"))
+        assertEquals("- Item\n\nOutside\n\n    code[2]\n", linkify("- Item\n\nOutside\n\n    code[2]\n"))
+    }
+
+    @Test
     fun `existing links are left alone`() {
         assertEquals("[1](https://a.example)", linkify("[1](https://a.example)"))
         assertEquals("[see [1]](https://a.example) then ${cite(2)}", linkify("[see [1]](https://a.example) then [2]"))

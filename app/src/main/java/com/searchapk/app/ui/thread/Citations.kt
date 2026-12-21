@@ -43,7 +43,8 @@ internal object Citations {
         var fence: Fence? = null
         var previousBlank = true
         var inIndentedCode = false
-        var inList = false
+        /** Column where the current list item's text starts, 0 outside a list; code in it is indented 4 more. */
+        var itemIndent = 0
         for (line in markdown.splitLinesKeepingEnds()) {
             val open = fence
             if (open != null) {
@@ -62,8 +63,8 @@ internal object Citations {
                 continue
             }
             val blank = line.isBlank()
-            val indented = !blank && line.leadingIndent() >= 4
-            if (indented && !inList && (previousBlank || inIndentedCode)) {
+            val indent = if (blank) 0 else line.leadingIndent()
+            if (!blank && indent >= itemIndent + 4 && (previousBlank || inIndentedCode)) {
                 flushProse()
                 out.append(line)
                 inIndentedCode = true
@@ -72,7 +73,7 @@ internal object Citations {
             }
             if (!blank) {
                 inIndentedCode = false
-                if (!indented) inList = ListMarker.matches(line)
+                itemIndent = ListMarker.matchAt(line, 0)?.value?.trimEnd('\n', '\r')?.length ?: minOf(itemIndent, indent)
             }
             if (!blank && DefinitionLine.matchesAt(line, 0)) {
                 flushProse()
@@ -250,7 +251,7 @@ internal object Citations {
     private val DefinitionLine = Regex("""^ {0,3}\[[^\]]+]:""")
     private val DefinitionLabel = Regex("""^ {0,3}\[([^\]]+)]:""", RegexOption.MULTILINE)
     private val Whitespace = Regex("""\s+""")
-    private val ListMarker = Regex("""^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)""")
+    private val ListMarker = Regex("""[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]{1,4}|\s|$)""")
 
     private fun referenceLabels(markdown: String): Set<String> =
         if ("]:" !in markdown) emptySet() else DefinitionLabel.findAll(markdown).mapTo(HashSet()) { normalize(it.groupValues[1]) }
