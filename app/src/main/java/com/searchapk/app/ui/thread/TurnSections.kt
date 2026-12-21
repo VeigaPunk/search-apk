@@ -41,6 +41,8 @@ import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -75,11 +77,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.searchapk.app.core.AppSettings
 import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.Source
+import com.searchapk.app.core.savesHistory
 import com.searchapk.app.ui.components.AppMark
 import com.searchapk.app.ui.components.Favicon
+import com.searchapk.app.ui.components.ProviderMark
 import com.searchapk.app.ui.components.Skeleton
 import com.searchapk.app.ui.components.icon
 import com.searchapk.app.ui.theme.AppTheme
@@ -399,8 +404,11 @@ internal fun TurnActions(
     saved: Boolean,
     canRewrite: Boolean,
     showRewrite: Boolean = true,
+    /** The providers Rewrite offers in a menu; empty when it asks the active one at once. */
+    rewriteWith: List<Provider>,
+    settings: AppSettings,
     onShare: () -> Unit,
-    onRewrite: () -> Unit,
+    onRewrite: (Provider?) -> Unit,
     onCopy: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -415,7 +423,18 @@ internal fun TurnActions(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             QuietIconButton(Icons.Outlined.IosShare, "Share answer", onShare)
-            if (showRewrite) QuietIconButton(Icons.Outlined.Autorenew, "Rewrite answer", onRewrite, enabled = canRewrite)
+            if (showRewrite) {
+                var choosing by remember { mutableStateOf(false) }
+                Box {
+                    QuietIconButton(
+                        Icons.Outlined.Autorenew,
+                        "Rewrite answer",
+                        onClick = { if (rewriteWith.isEmpty()) onRewrite(null) else choosing = true },
+                        enabled = canRewrite,
+                    )
+                    ProviderMenu("Rewrite with", rewriteWith, settings, choosing, onPick = onRewrite, onDismiss = { choosing = false })
+                }
+            }
             QuietIconButton(Icons.Outlined.ContentCopy, "Copy answer", onCopy)
         }
         Row(
@@ -432,6 +451,66 @@ internal fun TurnActions(
                 color = colors.textSubtle,
                 textAlign = TextAlign.End,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** Under a failed answer: asks another signed-in provider the same question, picked from a menu when there are several. */
+@Composable
+internal fun TryAnotherProvider(providers: List<Provider>, settings: AppSettings, onPick: (Provider) -> Unit, modifier: Modifier = Modifier) {
+    var choosing by remember { mutableStateOf(false) }
+    val only = providers.singleOrNull()
+    Box(modifier) {
+        TextButton(onClick = { if (only != null) onPick(only) else choosing = true }) {
+            Text(
+                if (only != null) "Try ${only.label}" else "Try another provider",
+                style = MaterialTheme.typography.labelLarge,
+                color = AppTheme.colors.accent,
+            )
+        }
+        ProviderMenu("Answer with", providers, settings, choosing, onPick = onPick, onDismiss = { choosing = false })
+    }
+}
+
+/** Picks who answers one question; the active provider stays as it is. Says whose answers are not kept. */
+@Composable
+private fun ProviderMenu(
+    title: String,
+    providers: List<Provider>,
+    settings: AppSettings,
+    expanded: Boolean,
+    onPick: (Provider) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = AppTheme.colors
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        containerColor = colors.surfaceRaised,
+        shape = MaterialTheme.shapes.medium,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.textMuted,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).semantics { heading() },
+        )
+        providers.forEach { provider ->
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(provider.label, color = colors.textPrimary)
+                        if (!settings.savesHistory(provider)) {
+                            Text("Not saved", style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                        }
+                    }
+                },
+                leadingIcon = { ProviderMark(provider, size = 24.dp) },
+                onClick = {
+                    onDismiss()
+                    onPick(provider)
+                },
             )
         }
     }

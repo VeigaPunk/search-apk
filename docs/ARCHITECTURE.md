@@ -110,7 +110,8 @@ out, or while an add-provider screen is open, the text waits.
 `AppContainer` builds one dependency graph per process. `ThreadEngineImpl` runs answers
 in application scope so navigation does not interrupt streaming. A new thread or
 follow-up captures the active provider once; Retry captures the provider active at
-retry time.
+retry time, unless the user picked one for that answer (Rewrite, or a failed answer's
+other providers). A picked provider gets the same filtered history as a follow-up.
 
 ## Thread storage and history
 

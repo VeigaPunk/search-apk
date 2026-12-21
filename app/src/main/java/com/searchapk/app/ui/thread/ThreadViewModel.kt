@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.Focus
 import com.searchapk.app.core.SearchMode
@@ -84,9 +85,10 @@ internal class ThreadViewModel(
         return true
     }
 
-    fun retry(turnId: String) {
+    /** Answers the turn again in place, with [provider] or, when that is null, the active one. */
+    fun retry(turnId: String, provider: Provider? = null) {
         if (turnIsStreaming()) return
-        launchReporting { engine.retry(threadId, turnId) }
+        launchReporting { engine.retry(threadId, turnId, provider) }
     }
 
     fun stop() = engine.stop(threadId)

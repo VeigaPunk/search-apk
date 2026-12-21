@@ -52,7 +52,7 @@ data class AskCall(val threadId: String?, val query: String, val mode: SearchMod
 class FakeEngine(var answer: suspend (AskCall) -> String = { "thread-1" }) : ThreadEngine {
     val asks = mutableListOf<AskCall>()
     val stopped = mutableListOf<String>()
-    val retries = mutableListOf<Pair<String, String>>()
+    val retries = mutableListOf<Triple<String, String, Provider?>>()
 
     override suspend fun ask(threadId: String?, query: String, mode: SearchMode, focus: Focus): String {
         val call = AskCall(threadId, query, mode, focus)
@@ -64,8 +64,8 @@ class FakeEngine(var answer: suspend (AskCall) -> String = { "thread-1" }) : Thr
         stopped += threadId
     }
 
-    override suspend fun retry(threadId: String, turnId: String) {
-        retries += threadId to turnId
+    override suspend fun retry(threadId: String, turnId: String, provider: Provider?) {
+        retries += Triple(threadId, turnId, provider)
     }
 }
 

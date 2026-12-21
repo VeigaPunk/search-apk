@@ -2,7 +2,7 @@ An independent, unofficial Android client for three search and answer services: 
 
 <b>Features</b>
 <ul>
-<li>Sign in to several providers at once and switch which one answers</li>
+<li>Sign in to several providers at once, switch which one answers, or have another one rewrite an answer</li>
 <li>Choose whether each provider's answers are kept with its Save history switch</li>
 <li>Answers with numbered citations, a source list, follow-up turns in one thread and related questions where the provider supplies them</li>
 <li>Fast, Search, Pro and Research modes, and a source focus</li>

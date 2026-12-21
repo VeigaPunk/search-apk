@@ -142,6 +142,6 @@ interface ThreadEngine {
     suspend fun ask(threadId: String?, query: String, mode: SearchMode, focus: Focus): String
     /** Stops the running turn of this thread, if any (status becomes STOPPED). */
     fun stop(threadId: String)
-    /** Re-runs a FAILED or STOPPED turn in place. */
-    suspend fun retry(threadId: String, turnId: String)
+    /** Re-runs an ended turn in place, with [provider] or, when that is null, the one active now. */
+    suspend fun retry(threadId: String, turnId: String, provider: Provider? = null)
 }

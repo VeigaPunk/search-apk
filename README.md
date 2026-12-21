@@ -62,7 +62,10 @@ the device. Provider use and any charges are governed by your account or plan.
    menu: it lands in Home's ask field, below any draft, and is sent only when you send it.
 3. **Follow up.** Ask again inside a thread and choose a suggested question when one
    is available. Stop keeps any partial text and offers Retry; Copy, Share and Rewrite
-   sit under a finished answer. Each answer names its provider and mode.
+   sit under a finished answer. Each answer names its provider and mode. Signed in to
+   several providers, **Rewrite** lets you pick which one answers again, and a failed
+   answer offers the others beside Retry. The new answer replaces the old one, and the
+   active provider stays as it is.
 4. **Discover.** Pick a news topic and pull to refresh. Tapping a story asks
    `Tell me about: <title>` with News focus, which spends a provider request; the
    small open icon opens the publisher's page.

@@ -378,6 +378,27 @@ class ThreadEngineImplTest {
     }
 
     @Test
+    fun `an answer rewritten by a picked provider leaves the active one alone`() = runTest {
+        val repo = MemoryRepository()
+        val backend = ScriptedBackend()
+            .then { emit(AnswerEvent.TextDelta("Exa's answer")) }
+            .then { emit(AnswerEvent.TextDelta("Brave's answer")) }
+            .then { emit(AnswerEvent.TextDelta("Exa again")) }
+        val engine = engine(repo, backend)
+        val id = engine.ask(null, "q", SearchMode.SEARCH, Focus.WEB)
+        advanceUntilIdle()
+
+        engine.retry(id, repo.only(id).id, Provider.BRAVE)
+        advanceUntilIdle()
+        assertEquals(Provider.BRAVE, repo.only(id).provider)
+        assertEquals("Brave's answer", repo.only(id).answer)
+
+        engine.ask(id, "follow-up", SearchMode.SEARCH, Focus.WEB)
+        advanceUntilIdle()
+        assertEquals(listOf(Provider.EXA, Provider.BRAVE, Provider.EXA), backend.requests.map { it.provider })
+    }
+
+    @Test
     fun `retry runs the turn to completion`() = runTest {
         val repo = MemoryRepository()
         val backend = ScriptedBackend()
