@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -32,6 +33,9 @@ class AppContainer(context: Context) {
             Log.e("Search", "Background task failed: ${e.javaClass.name}\n${e.stackTrace.take(12).joinToString("\n") { "  at $it" }}")
         },
     )
+
+    /** Text another app sent to be asked about, until Home puts it in the ask field. */
+    val sharedQuestion = MutableStateFlow<String?>(null)
 
     /** Image requests may follow redirects to a CDN. Provider credentials must not. */
     val http: OkHttpClient = OkHttpClient.Builder()

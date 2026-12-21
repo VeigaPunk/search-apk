@@ -57,7 +57,9 @@ the device. Provider use and any charges are governed by your account or plan.
 2. **Ask.** Type a question on Home. **Fast** gives quick answers, **Search** a
    balanced sourced answer, **Pro** more sources and reasoning, and **Research** an
    in-depth report. **Focus** steers sources towards Web, Academic, News, Social or
-   Code. Answers are written in the language of your question.
+   Code. Answers are written in the language of your question. In other apps, share text
+   or a link to **Ask Search**, or select text and pick **Ask Search** from the selection
+   menu: it lands in Home's ask field, below any draft, and is sent only when you send it.
 3. **Follow up.** Ask again inside a thread and choose a suggested question when one
    is available. Stop keeps any partial text and offers Retry; Copy, Share and Rewrite
    sit under a finished answer. Each answer names its provider and mode.

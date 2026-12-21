@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Search</string>
+    <!-- Entry in other apps' share sheet and text-selection menu. -->
+    <string name="ask_search">Ask Search</string>
 </resources>

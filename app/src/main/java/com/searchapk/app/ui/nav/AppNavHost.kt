@@ -42,6 +42,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -77,6 +78,8 @@ import com.searchapk.app.ui.library.LibraryScreen
 import com.searchapk.app.ui.settings.SettingsScreen
 import com.searchapk.app.ui.theme.AppTheme
 import com.searchapk.app.ui.thread.ThreadScreen
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 
 /** The process-wide [AppContainer]; provided by MainActivity. Screens receive it explicitly as `container`. */
 val LocalAppContainer = staticCompositionLocalOf<AppContainer> { error("LocalAppContainer is not provided") }
@@ -151,6 +154,14 @@ private fun SignedInNavHost(container: AppContainer) {
     val openSettings: () -> Unit = { nav.navigate(Routes.SETTINGS) { launchSingleTop = true } }
     val addProvider: (Provider) -> Unit = { provider -> nav.navigate(Routes.addProvider(provider)) { launchSingleTop = true } }
 
+    // Text shared from another app goes to Home, whatever is open; TabShell switches the tab. A sign-in
+    // under way is not thrown away for it: the text waits until that screen is left.
+    LaunchedEffect(nav) {
+        combine(container.sharedQuestion, nav.currentBackStackEntryFlow) { question, entry ->
+            question != null && entry.destination.route != Routes.ADD_PROVIDER
+        }.collect { goHome -> if (goHome) nav.popBackStack(Routes.TABS, inclusive = false) }
+    }
+
     NavHost(
         navController = nav,
         startDestination = Routes.TABS,
@@ -199,6 +210,9 @@ private fun TabShell(
     onAddProvider: (Provider) -> Unit,
 ) {
     val tabs = rememberNavController()
+    LaunchedEffect(tabs) {
+        container.sharedQuestion.filterNotNull().collect { if (tabs.currentDestination?.route != Routes.HOME) tabs.openTab(Routes.HOME) }
+    }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
@@ -218,6 +232,12 @@ private fun TabShell(
             composable(Routes.LIBRARY) { LibraryScreen(container, onOpenThread = onOpenThread, onOpenSettings = onOpenSettings) }
         }
     }
+}
+
+private fun NavHostController.openTab(route: String) = navigate(route) {
+    popUpTo(graph.findStartDestination().id) { saveState = true }
+    launchSingleTop = true
+    restoreState = true
 }
 
 private val BottomBarHeight: Dp = 60.dp
@@ -242,11 +262,7 @@ private fun BottomBar(tabs: NavHostController) {
                     selected = selected,
                     onClick = {
                         if (selected) return@BottomBarItem
-                        tabs.navigate(tab.route) {
-                            popUpTo(tabs.graph.findStartDestination().id) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
+                        tabs.openTab(tab.route)
                     },
                 )
             }

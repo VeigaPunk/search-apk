@@ -9,6 +9,7 @@ An independent, unofficial Android client for three search and answer services: 
 <li>Answers in your device language, unless a question asks for another</li>
 <li>Discover: a news feed by topic</li>
 <li>Library: saved threads, searchable down to the answers and stored only on the device</li>
+<li>Ask about text or links from other apps, from the share sheet or the text-selection menu</li>
 <li>Export kept answers as Markdown, PDF or plain text, each labelled with its AI provider</li>
 <li>Light and dark themes</li>
 </ul>

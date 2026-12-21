@@ -84,6 +84,12 @@ class HomeViewModel(
         if (local.value.error != null) local.update { it.copy(error = null) }
     }
 
+    /** Puts text from another app in the field, below a draft that is already there. */
+    fun addShared(question: String) {
+        val draft = query.trimEnd()
+        onQueryChange(if (draft.isEmpty() || draft == question) question else "$draft\n\n$question")
+    }
+
     fun onModeChange(mode: SearchMode) {
         local.update { it.copy(mode = mode) }
         savedState[MODE_KEY] = mode.name

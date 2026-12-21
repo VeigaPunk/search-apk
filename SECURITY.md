@@ -30,7 +30,8 @@ transferred. A per-provider **Save history** switch controls whether that provid
 answers are kept on the device or exported. Source favicons and article images are
 fetched from the sites or image servers that host them; for Brave results that is
 Brave's image proxy, not the original site. Exported and shared text goes to the
-destination you choose.
+destination you choose. Text that another app hands to **Ask Search** only fills Home's ask
+field; it reaches a provider when you send it.
 
 Problems in Exa, Parallel or Brave Search themselves belong with those providers.
 Their own terms govern storage and sharing of results, and you are responsible for the

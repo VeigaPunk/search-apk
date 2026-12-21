@@ -9,6 +9,7 @@ visual design for contributors and code-reading agents; user instructions are in
 ```
 app/src/main/java/com/searchapk/app/
   SearchApp.kt, MainActivity.kt, AppContainer.kt   app entry, manual DI
+  AskActivity.kt                                "Ask Search" in other apps' share and selection menus
   core/Models.kt, core/Contracts.kt             Provider, Session, Credential,
                                                 AuthRepository, SearchBackend, SearchException
   ui/theme/                                     AppTheme, AppTheme.colors, JetBrains Mono typography
@@ -100,6 +101,11 @@ answer before the second attempt streams.
 `AppNavHost`'s routes are `tabs`, `home`, `discover`, `library`, `settings`,
 `thread/{id}` and `add-provider/{provider}`. An add-provider screen returns to the
 previous route both when sign-in succeeds and when the user leaves it.
+
+`AskActivity` puts text from another app's share sheet or selection menu in
+`AppContainer.sharedQuestion` and opens `MainActivity`. `AppNavHost` then goes to Home,
+whatever is open, and Home adds the text to its ask field; nothing is sent. While signed
+out, or while an add-provider screen is open, the text waits.
 
 `AppContainer` builds one dependency graph per process. `ThreadEngineImpl` runs answers
 in application scope so navigation does not interrupt streaming. A new thread or

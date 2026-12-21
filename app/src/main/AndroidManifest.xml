@@ -39,6 +39,25 @@
             </intent-filter>
         </activity>
 
+        <!-- "Ask Search" for text shared or selected in other apps. -->
+        <activity
+            android:name=".AskActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/ask_search"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <!--
             Receives the OAuth redirect com.searchapk.app:/oauth2redirect (Exa account sign-in).
             A filter without a host ignores path attributes, so it matches the whole scheme;
