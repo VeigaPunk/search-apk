@@ -56,6 +56,16 @@ class ThreadExportTest {
     }
 
     @Test
+    fun `code in a list item is exported as it is`() {
+        assertEquals(
+            "1. Run\n\n    # not a heading\n    a_b_c = **kwargs\n\n    Then stop.",
+            markdownToPlainText("1. Run\n\n    ```py\n    # not a heading\n    a_b_c = **kwargs\n    ```\n\n    Then **stop**."),
+        )
+        // The next item ends a fence that was never closed.
+        assertEquals("- Run\n  a_b_c\n- Next", markdownToPlainText("- Run\n  ```\n  a_b_c\n- **Next**"))
+    }
+
+    @Test
     fun `empty answers are represented with their status`() {
         val failed = fixture.turns.first().copy(
             query = "An unfinished question",

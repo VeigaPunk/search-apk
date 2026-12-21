@@ -46,24 +46,26 @@ internal object Citations {
         /** Column where the current list item's text starts, 0 outside a list; code in it is indented 4 more. */
         var itemIndent = 0
         for (line in markdown.splitLinesKeepingEnds()) {
+            val blank = line.isBlank()
+            val indent = if (blank) 0 else line.leadingIndent()
             val open = fence
-            if (open != null) {
+            if (open != null && (blank || indent >= open.itemIndent)) {
                 out.append(line)
                 if (open.closes(line)) fence = null
                 previousBlank = false
                 continue
             }
-            val opening = Fence.openedBy(line)
+            fence = null
+            val opening = Fence.openedBy(line, itemIndent)
             if (opening != null) {
                 flushProse()
                 out.append(line)
                 fence = opening
+                itemIndent = minOf(itemIndent, indent)
                 previousBlank = false
                 inIndentedCode = false
                 continue
             }
-            val blank = line.isBlank()
-            val indent = if (blank) 0 else line.leadingIndent()
             if (!blank && indent >= itemIndent + 4 && (previousBlank || inIndentedCode)) {
                 flushProse()
                 out.append(line)
@@ -73,7 +75,7 @@ internal object Citations {
             }
             if (!blank) {
                 inIndentedCode = false
-                itemIndent = ListMarker.matchAt(line, 0)?.value?.trimEnd('\n', '\r')?.length ?: minOf(itemIndent, indent)
+                itemIndent = ListMarker.matchAt(line, 0)?.value?.trimEnd('\n', '\r')?.columns() ?: minOf(itemIndent, indent)
             }
             if (!blank && DefinitionLine.matchesAt(line, 0)) {
                 flushProse()
@@ -223,52 +225,16 @@ internal object Citations {
         }
     }
 
-    private class Fence(private val char: Char, private val length: Int) {
-        fun closes(line: String): Boolean {
-            val trimmed = line.trimEnd('\n', '\r')
-            if (trimmed.leadingIndent() > 3) return false
-            val body = trimmed.trimStart(' ')
-            val run = body.takeWhile { it == char }.length
-            return run >= length && body.substring(run).isBlank()
-        }
-
-        companion object {
-            fun openedBy(line: String): Fence? {
-                if (line.leadingIndent() > 3) return null
-                val body = line.trimStart(' ')
-                val char = body.firstOrNull()?.takeIf { it == '`' || it == '~' } ?: return null
-                val run = body.takeWhile { it == char }.length
-                if (run < 3) return null
-                // A backtick fence's info string may not contain backticks.
-                if (char == '`' && '`' in body.substring(run)) return null
-                return Fence(char, run)
-            }
-        }
-    }
-
     private val Marker = Regex("""\[\s*(\d{1,3}(?:\s*,\s*\d{1,3})*)\s*]""")
     private val Autolink = Regex("""<[A-Za-z][A-Za-z0-9+.\-]{1,31}:[^\s<>]*>""")
     private val DefinitionLine = Regex("""^ {0,3}\[[^\]]+]:""")
     private val DefinitionLabel = Regex("""^ {0,3}\[([^\]]+)]:""", RegexOption.MULTILINE)
     private val Whitespace = Regex("""\s+""")
-    private val ListMarker = Regex("""[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]{1,4}|\s|$)""")
 
     private fun referenceLabels(markdown: String): Set<String> =
         if ("]:" !in markdown) emptySet() else DefinitionLabel.findAll(markdown).mapTo(HashSet()) { normalize(it.groupValues[1]) }
 
     private fun normalize(label: String) = label.trim().replace(Whitespace, " ").lowercase()
-
-    private fun String.leadingIndent(): Int {
-        var width = 0
-        for (c in this) {
-            when (c) {
-                ' ' -> width++
-                '\t' -> width += 4 - width % 4
-                else -> return width
-            }
-        }
-        return width
-    }
 
     private fun String.splitLinesKeepingEnds(): List<String> {
         val lines = ArrayList<String>()

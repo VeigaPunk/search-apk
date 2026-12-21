@@ -155,16 +155,8 @@ private fun markdownToExportBlocks(markdown: String): List<ExportBlock> {
 /** Source headings outside code blocks, ordered as the converted paragraphs are encountered. */
 private fun markdownHeadings(markdown: String): MutableList<String> {
     val headings = mutableListOf<String>()
-    var fence: ExportFence? = null
-    markdown.lineSequence().forEach { line ->
-        val current = fence
-        if (current != null) {
-            if (current.closes(line)) fence = null
-        } else {
-            val opening = ExportFence.openedBy(line)
-            if (opening != null) fence = opening
-            else if (heading.containsMatchIn(line)) headings += stripInlineMarkup(line).trim()
-        }
+    forEachLine(markdown.lines()) { line, code, _ ->
+        if (code == null && heading.containsMatchIn(line)) headings += stripInlineMarkup(line).trim()
     }
     return headings
 }
@@ -173,19 +165,13 @@ private fun markdownHeadings(markdown: String): MutableList<String> {
 internal fun markdownToPlainText(markdown: String): String {
     val lines = markdown.replace("\r\n", "\n").replace('\r', '\n').split('\n')
     val out = StringBuilder()
-    var fence: ExportFence? = null
-    lines.forEach { line ->
-        val current = fence
-        if (current != null) {
-            if (current.closes(line)) fence = null else out.append(line.trimEnd()).append('\n')
-            return@forEach
+    forEachLine(lines) { line, fence, delimiter ->
+        if (delimiter) return@forEachLine
+        if (fence != null) {
+            out.append(line.trimEnd()).append('\n')
+            return@forEachLine
         }
-        val opening = ExportFence.openedBy(line)
-        if (opening != null) {
-            fence = opening
-            return@forEach
-        }
-        if (tableDivider.matches(line) || horizontalRule.matches(line)) return@forEach
+        if (tableDivider.matches(line) || horizontalRule.matches(line)) return@forEachLine
         var text = stripInlineMarkup(line)
         if (text.trimStart().startsWith('|')) {
             val cells = text.trim().trim('|').split('|').map { it.trim() }
@@ -195,38 +181,29 @@ internal fun markdownToPlainText(markdown: String): String {
     }
     return out.toString().replace(Regex("\n{3,}"), "\n\n").trim('\n')
 }
-private class ExportFence(private val char: Char, private val length: Int) {
-    fun closes(line: String): Boolean {
-        val body = line.trimEnd('\n', '\r')
-        if (body.leadingIndent() > 3) return false
-        val text = body.trimStart(' ')
-        val run = text.takeWhile { it == char }.length
-        return run >= length && text.substring(run).isBlank()
-    }
 
-    companion object {
-        fun openedBy(line: String): ExportFence? {
-            if (line.leadingIndent() > 3) return null
-            val text = line.trimStart(' ')
-            val char = text.firstOrNull()?.takeIf { it == '`' || it == '~' } ?: return null
-            val run = text.takeWhile { it == char }
-            if (run.length < 3) return null
-            if (char == '`' && '`' in text.substring(run.length)) return null
-            return ExportFence(char, run.length)
+/** Calls [visit] with each line, the code fence it is in or delimits, and whether it is that fence's opening or closing line. */
+private fun forEachLine(lines: List<String>, visit: (line: String, fence: Fence?, delimiter: Boolean) -> Unit) {
+    var fence: Fence? = null
+    var itemIndent = 0
+    for (line in lines) {
+        val blank = line.isBlank()
+        val indent = if (blank) 0 else line.leadingIndent()
+        val open = fence
+        if (open != null && (blank || indent >= open.itemIndent)) {
+            val closes = open.closes(line)
+            if (closes) fence = null
+            visit(line, open, closes)
+            continue
         }
-    }
-}
-
-private fun String.leadingIndent(): Int {
-    var width = 0
-    for (c in this) {
-        when (c) {
-            ' ' -> width++
-            '\t' -> width += 4 - width % 4
-            else -> return width
+        fence = Fence.openedBy(line, itemIndent)
+        if (fence != null) {
+            itemIndent = minOf(itemIndent, indent)
+        } else if (!blank) {
+            itemIndent = ListMarker.matchAt(line, 0)?.value?.columns() ?: minOf(itemIndent, indent)
         }
+        visit(line, fence, fence != null)
     }
-    return width
 }
 
 private fun stripInlineMarkup(input: String): String {
