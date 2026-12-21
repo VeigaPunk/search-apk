@@ -119,7 +119,8 @@ internal class ThreadCallbacks(
     val onDraftChange: (String) -> Unit,
     val onSubmitDraft: (mode: SearchMode, focus: Focus) -> Unit,
     val onStop: () -> Unit,
-    val onRetry: (turnId: String) -> Unit,
+    /** Answers a turn again; a null provider means the active one. */
+    val onRetry: (turnId: String, provider: Provider?) -> Unit,
     val onOpenLink: (url: String) -> Unit,
     val onCopy: (Turn) -> Unit,
     val onShare: (Turn) -> Unit,
@@ -184,6 +185,8 @@ internal fun ThreadPage(
     snackbarHostState: SnackbarHostState,
     /** The provider new questions go to; null when none is signed in. */
     activeProvider: Provider?,
+    /** The providers an answer can be asked for again from. */
+    signedIn: List<Provider>,
     /** Decides which turns are kept: the others are marked "not saved" and left out of exports. */
     settings: AppSettings,
     modifier: Modifier = Modifier,
@@ -384,6 +387,7 @@ internal fun ThreadPage(
                         row = row,
                         busy = busy,
                         settings = settings,
+                        signedIn = signedIn,
                         callbacks = callbacks,
                         onShowSources = { sourcesTurnId = row.turn.id },
                         onAskRelated = { question -> callbacks.onAsk(question, mode, focus) },
@@ -481,6 +485,7 @@ private fun LazyItemScope.PageRowContent(
     row: PageRow,
     busy: Boolean,
     settings: AppSettings,
+    signedIn: List<Provider>,
     callbacks: ThreadCallbacks,
     onShowSources: () -> Unit,
     onAskRelated: (String) -> Unit,
@@ -502,21 +507,29 @@ private fun LazyItemScope.PageRowContent(
             modifier,
         )
         RowKind.IMAGES -> ImageStrip(remember(turn.sources) { turn.sources.filter { !it.image.isNullOrBlank() } }, openSource, modifier)
-        RowKind.ERROR -> ErrorNotice(
-            message = turn.error ?: "Something went wrong while answering.",
-            modifier = modifier.padding(horizontal = PageMargin).padding(top = 16.dp),
-            actionLabel = "Retry".takeUnless { busy },
-            onAction = { callbacks.onRetry(turn.id) },
-        )
-        RowKind.STOPPED -> StoppedNote(onRetry = { callbacks.onRetry(turn.id) }, canRetry = !busy, modifier = modifier)
+        RowKind.ERROR -> Column(modifier.padding(horizontal = PageMargin).padding(top = 16.dp)) {
+            ErrorNotice(
+                message = turn.error ?: "Something went wrong while answering.",
+                actionLabel = "Retry".takeUnless { busy },
+                onAction = { callbacks.onRetry(turn.id, null) },
+            )
+            val others = signedIn - setOfNotNull(turn.provider)
+            if (!busy && others.isNotEmpty()) {
+                TryAnotherProvider(others, settings, onPick = { callbacks.onRetry(turn.id, it) }, Modifier.align(Alignment.End))
+            }
+        }
+        RowKind.STOPPED -> StoppedNote(onRetry = { callbacks.onRetry(turn.id, null) }, canRetry = !busy, modifier = modifier)
         RowKind.ACTIONS -> TurnActions(
             mode = turn.mode,
             provider = turn.provider,
             saved = settings.savesHistory(turn.provider),
             canRewrite = !busy,
             showRewrite = row.lastTurn,
+            // With one provider there is nothing to pick.
+            rewriteWith = if (signedIn.size > 1) signedIn else emptyList(),
+            settings = settings,
             onShare = { callbacks.onShare(turn) },
-            onRewrite = { callbacks.onRetry(turn.id) },
+            onRewrite = { callbacks.onRetry(turn.id, it) },
             onCopy = { callbacks.onCopy(turn) },
             modifier = modifier,
         )

@@ -3,6 +3,7 @@ package com.searchapk.app.ui.thread
 import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
 import com.searchapk.app.core.Focus
+import com.searchapk.app.core.Provider
 import com.searchapk.app.core.SearchException
 import com.searchapk.app.core.SearchMode
 import com.searchapk.app.core.SearchThread
@@ -75,6 +76,18 @@ class ThreadViewModelTest {
         assertEquals("Related question", engine.asks.single().query)
         assertEquals(SearchMode.PRO, engine.asks.single().mode)
         assertEquals(Focus.NEWS, engine.asks.single().focus)
+    }
+
+    @Test
+    fun `a rewrite goes to the picked provider, or to the active one when none is`() = runTest {
+        val engine = FakeEngine()
+        val vm = viewModel(thread(TurnStatus.COMPLETE), engine)
+
+        vm.retry("turn", Provider.PARALLEL)
+        vm.retry("turn")
+
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(Triple("thread", "turn", Provider.PARALLEL), Triple("thread", "turn", null)), engine.retries)
     }
 
     @Test

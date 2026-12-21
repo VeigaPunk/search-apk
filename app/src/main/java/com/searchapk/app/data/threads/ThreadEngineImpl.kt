@@ -122,10 +122,10 @@ class ThreadEngineImpl internal constructor(
         jobs[threadId]?.cancel()
     }
 
-    override suspend fun retry(threadId: String, turnId: String) {
+    override suspend fun retry(threadId: String, turnId: String, provider: Provider?) {
         jobs[threadId]?.cancelAndJoin()
-        // A retry goes to the provider active now, which may not be the one that failed.
-        val provider = activeProvider()
+        // Unless one was picked, a retry goes to the provider active now, which may not be the one that failed.
+        val target = provider ?: activeProvider()
         val owner = Any()
         val (turn, history) = writeLock.withLock {
             val thread = find(threadId) ?: return
@@ -138,7 +138,7 @@ class ThreadEngineImpl internal constructor(
                 status = TurnStatus.STREAMING,
                 statusMessage = null,
                 error = null,
-                provider = provider,
+                provider = target,
             )
             threads.upsert(
                 thread.copy(
