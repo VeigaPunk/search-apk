@@ -33,8 +33,9 @@ flavor bundles (`app/src/standard/assets/licenses/`):
   is used under the [ML Kit Terms of Service](https://developers.google.com/ml-kit/terms)
   and the Play services base libraries under the
   [Android Software Development Kit License](https://developer.android.com/studio/terms).
-  ML Kit runs offline without Google Play services, adds about 3 MB to the release APK and
-  the `ACCESS_NETWORK_STATE` permission (needed by its Play services base libraries);
+  ML Kit runs offline without Google Play services. It adds 3.0 MB to the release APK (5.9 MB,
+  against 2.9 MB for `fdroid`), of which 1.9 MB is native code for four processor types and
+  0.3 MB the model, and the `ACCESS_NETWORK_STATE` permission (needed by its Play services base libraries);
   the usage metrics it would report to Google are removed in
   `app/src/standard/AndroidManifest.xml` by dropping the `TransportBackendDiscovery` service. The notice also names the
   open-source components inside ML Kit.
