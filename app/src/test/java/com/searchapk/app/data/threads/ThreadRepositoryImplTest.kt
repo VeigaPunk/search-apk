@@ -77,6 +77,8 @@ class ThreadRepositoryImplTest {
 
     private val file: File get() = File(folder.root, ThreadRepositoryImpl.FILE_NAME)
 
+    private val liveFile: File get() = File(folder.root, ThreadRepositoryImpl.LIVE_FILE_NAME)
+
     /** The default: Brave Search answers are not kept. */
     private val settings = StoredSettings()
 
@@ -224,6 +226,214 @@ class ThreadRepositoryImplTest {
         assertEquals(listOf(TurnStatus.COMPLETE, TurnStatus.STOPPED), turns.map { it.status })
         assertEquals("Half", turns[1].answer)
         assertNull(turns[1].statusMessage)
+    }
+
+    @Test
+    fun `a streaming answer is saved without rewriting the library`() = runTest {
+        val repo = repository()
+        val done = thread("done", 1, turn("d"))
+        repo.upsert(done)
+        advanceUntilIdle()
+        val library = file.readBytes()
+
+        repo.upsert(thread("a", 2, turn("a1", TurnStatus.STREAMING, answer = "Half")))
+        advanceUntilIdle()
+        repo.upsert(thread("a", 3, turn("a1", TurnStatus.STREAMING, answer = "Half an answer")))
+        advanceUntilIdle()
+        assertArrayEquals(library, file.readBytes())
+
+        // Killed here: the text saved so far is back, and the side file is folded into the library.
+        val reopened = repository()
+        advanceUntilIdle()
+        val expected = listOf(thread("a", 3, turn("a1", TurnStatus.STOPPED, answer = "Half an answer")), done)
+        assertEquals(expected, reopened.threads.value)
+        assertFalse(liveFile.exists())
+        val again = repository()
+        advanceUntilIdle()
+        assertEquals(expected, again.threads.value)
+    }
+
+    @Test
+    fun `the end of an answer moves it into the library`() = runTest {
+        val repo = repository()
+        advanceUntilIdle()
+        repo.upsert(thread("a", 1, turn("a1", TurnStatus.STREAMING)))
+        repo.upsert(thread("b", 2, turn("b1", TurnStatus.STREAMING, answer = "Half")))
+        advanceUntilIdle()
+        assertTrue(liveFile.exists())
+
+        repo.upsert(thread("a", 3, turn("a1", answer = "final")))
+        advanceUntilIdle()
+        assertFalse(liveFile.exists())
+        repo.upsert(thread("b", 4, turn("b1", TurnStatus.STREAMING, answer = "Half and more")))
+        advanceUntilIdle()
+
+        val reopened = repository()
+        advanceUntilIdle()
+        assertEquals(listOf("Half and more", "final"), reopened.threads.value.map { it.turns.single().answer })
+    }
+
+    @Test
+    fun `a thread deleted while it streams leaves nothing on disk`() = runTest {
+        val repo = repository()
+        repo.upsert(thread("kept", 1, turn("k")))
+        advanceUntilIdle()
+        repo.upsert(thread("a", 2, turn("a1", TurnStatus.STREAMING, answer = "Secret")))
+        advanceUntilIdle()
+        assertTrue(liveFile.readText().contains("Secret"))
+        repo.delete("a")
+        advanceUntilIdle()
+
+        assertTrue(folder.root.listFiles()!!.none { it.readText().contains("Secret") })
+        val reopened = repository()
+        advanceUntilIdle()
+        assertEquals(listOf("kept"), reopened.threads.value.map { it.id })
+    }
+
+    @Test
+    fun `an outdated side file is ignored`() = runTest {
+        val repo = repository()
+        advanceUntilIdle()
+        repo.upsert(thread("a", 1, turn("a1", TurnStatus.STREAMING, answer = "Half")))
+        advanceUntilIdle()
+        val outdated = liveFile.readBytes()
+        repo.upsert(thread("a", 2, turn("a1", answer = "final")))
+        advanceUntilIdle()
+        // As after a crash between saving the library and deleting the side file.
+        liveFile.writeBytes(outdated)
+
+        val reopened = repository()
+        advanceUntilIdle()
+        assertEquals("final", reopened.threads.value.single().turns.single().answer)
+        assertFalse(liveFile.exists())
+    }
+
+    @Test
+    fun `a damaged side file does not cost the library`() = runTest {
+        val repo = repository()
+        repo.upsert(thread("a", 1, turn("a1")))
+        advanceUntilIdle()
+        liveFile.writeText("{\"stamp\":1,")
+
+        val reopened = repository()
+        advanceUntilIdle()
+        assertEquals(listOf("a"), reopened.threads.value.map { it.id })
+    }
+
+    @Test
+    fun `a library saved before side files existed is read`() = runTest {
+        val saved = thread("a", 1, turn("a1"))
+        file.writeText("{\"version\":1,\"threads\":[${json.encodeToString(SearchThread.serializer(), saved)}]}")
+        val repo = repository()
+        advanceUntilIdle()
+        assertEquals(listOf(saved), repo.threads.value)
+    }
+
+    /** Files in the store's directory that hold [text]. */
+    private fun filesWith(text: String) = folder.root.walk().filter { it.isFile && text in it.readText() }.map { it.name }.toList()
+
+    @Test
+    fun `an answer that is not kept is in no file while it streams, and rewrites none`() = runTest {
+        val repo = repository()
+        val exa = thread("e", 1, turn("e1", provider = Provider.EXA))
+        repo.upsert(exa)
+        advanceUntilIdle()
+        val library = file.readBytes()
+
+        repo.upsert(thread("b", 2, turn("b1", TurnStatus.STREAMING, answer = "Secret", provider = Provider.BRAVE)))
+        advanceUntilIdle()
+        assertArrayEquals(library, file.readBytes())
+        assertEquals(listOf(file), folder.root.listFiles()!!.toList())
+
+        // The same in a thread that has a kept turn too: only that one is on disk.
+        repo.upsert(exa.copy(updatedAt = 3, turns = exa.turns + turn("b2", TurnStatus.STREAMING, answer = "Secret", provider = Provider.BRAVE)))
+        advanceUntilIdle()
+        assertEquals(emptyList<String>(), filesWith("Secret"))
+    }
+
+    @Test
+    fun `turning saving off while an answer streams takes it off the disk`() = runTest {
+        val repo = repository()
+        repo.upsert(thread("kept", 1, turn("k", provider = Provider.PARALLEL)))
+        advanceUntilIdle()
+        repo.upsert(thread("e", 2, turn("e1", TurnStatus.STREAMING, answer = "Secret", provider = Provider.EXA)))
+        advanceUntilIdle()
+        assertEquals(listOf(liveFile.name), filesWith("Secret"))
+
+        settings.settings.value = AppSettings(unsavedProviders = setOf(Provider.BRAVE, Provider.EXA))
+        advanceUntilIdle()
+        assertEquals(emptyList<String>(), filesWith("Secret"))
+        repo.upsert(thread("e", 3, turn("e1", TurnStatus.STREAMING, answer = "Secret and more", provider = Provider.EXA)))
+        advanceUntilIdle()
+        assertEquals(emptyList<String>(), filesWith("Secret"))
+        assertEquals(mapOf("kept" to listOf("k")), storedTurnIds())
+    }
+
+    @Test
+    fun `an answer replaced by one that is not kept leaves the library at once`() = runTest {
+        val repo = repository()
+        repo.upsert(thread("a", 1, turn("a1", answer = "Replaced", provider = Provider.EXA)))
+        advanceUntilIdle()
+        // Rewritten by Brave Search.
+        repo.upsert(thread("a", 2, turn("a1", TurnStatus.STREAMING, provider = Provider.BRAVE)))
+        advanceUntilIdle()
+
+        assertEquals(emptyList<String>(), filesWith("Replaced"))
+        assertEquals(emptyMap<String, List<String>>(), storedTurnIds())
+    }
+
+    @Test
+    fun `clear also removes a side file, one never read included`() = runTest {
+        val first = repository()
+        advanceUntilIdle()
+        first.upsert(thread("a", 1, turn("a1", TurnStatus.STREAMING, answer = "Secret")))
+        advanceUntilIdle()
+        val left = liveFile.readBytes()
+        first.clear()
+        assertEquals(emptyList<String>(), filesWith("Secret"))
+
+        liveFile.writeBytes(left)
+        val unread = repositoryWithReadFailure { true }
+        unread.clear()
+        assertEquals(emptyList<String>(), filesWith("Secret"))
+    }
+
+    @Test
+    fun `a side file that could not be deleted goes once storage recovers`() = runTest {
+        val outdated = repository().run {
+            advanceUntilIdle()
+            upsert(thread("a", 1, turn("a1", TurnStatus.STREAMING, answer = "Half")))
+            advanceUntilIdle()
+            val live = liveFile.readBytes()
+            upsert(thread("a", 2, turn("a1", answer = "final")))
+            advanceUntilIdle()
+            live
+        }
+        liveFile.writeBytes(outdated)
+        withDirectoryMode(folder.root, "r-xr-xr-x") { restore ->
+            repository()
+            runCurrent()
+            assertTrue("the deletion was expected to fail", liveFile.exists())
+            restore()
+            testScheduler.advanceTimeBy(120_000)
+            advanceUntilIdle()
+        }
+        assertFalse(liveFile.exists())
+    }
+
+    @Test
+    fun `a damaged library still gets the side file that completes it`() = runTest {
+        val repo = repository()
+        repo.upsert(thread("a", 1, turn("a1")))
+        advanceUntilIdle()
+        repo.upsert(thread("b", 2, turn("b1", TurnStatus.STREAMING, answer = "Half")))
+        advanceUntilIdle()
+        damageStore { threads -> threads + JsonObject(emptyMap()) }
+
+        val reopened = repository()
+        advanceUntilIdle()
+        assertEquals(listOf("b", "a"), reopened.threads.value.map { it.id })
+        assertFalse(liveFile.exists())
     }
 
     /** Rewrites the stored threads through [change]: a store as a damaged file could hold it. */
