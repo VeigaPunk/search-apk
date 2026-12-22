@@ -49,11 +49,11 @@ Compose and manual dependency injection through `AppContainer`.
 
 ## Releases
 
-Release-signed APKs are on the
-[releases page](https://github.com/VeigaPunk/search-apk/releases). Every release
-carries its APK under the same asset name, `search-apk.apk`, so
-<https://github.com/VeigaPunk/search-apk/releases/latest/download/search-apk.apk>
-always resolves to the latest one. To cut a release:
+The current release-signed APK is `search-apk.apk` on the
+[`downloads` branch](https://github.com/VeigaPunk/search-apk/tree/downloads), so
+<https://github.com/VeigaPunk/search-apk/raw/downloads/search-apk.apk>
+always opens the latest one; replace it there with every release. Notes are on the
+[releases page](https://github.com/VeigaPunk/search-apk/releases). To cut a release:
 
 1. Bump `versionCode` and `versionName` in `app/build.gradle.kts` (the MCP client
    version and the Settings version row both read them) and add

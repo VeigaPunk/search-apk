@@ -32,11 +32,11 @@ language, and it never re-asks for a language.
 ## Get the app
 
 > [!IMPORTANT]
-> **[Download search-apk.apk](https://github.com/VeigaPunk/search-apk/releases/latest/download/search-apk.apk)**.
-> Always the latest release; Android 8.0 or newer. Open the download and allow
+> **[Download search-apk.apk](https://github.com/VeigaPunk/search-apk/raw/downloads/search-apk.apk)**.
+> Always the latest version; Android 8.0 or newer. Open the download and allow
 > "install unknown apps" when Android asks. Uninstall 0.3.1 or older first: its debug
 > signature cannot be updated by this release.
-> [Release notes and checksums](https://github.com/VeigaPunk/search-apk/releases).
+> [Release notes](https://github.com/VeigaPunk/search-apk/releases) · [checksums](https://github.com/VeigaPunk/search-apk/tree/downloads).
 
 ## What you need
 
