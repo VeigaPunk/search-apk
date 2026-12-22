@@ -40,7 +40,9 @@ reachable from a network.
 
 ## Checking a download
 
-Release APKs are signed with the certificate whose SHA-256 is
+Release APKs from 0.7.0 are signed with the certificate whose SHA-256 is
+`3ed110b0286a96add09b83271d31473c0aaa72637b9bc69f48505898af024907`;
+0.4.0 to 0.6.0 used
 `15e8f8b1bdc371e479333347733b96319352445f78958aa7675196f9729ed252`:
 
 ```sh
