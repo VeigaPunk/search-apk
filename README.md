@@ -116,13 +116,16 @@ particular use compliant. See [privacy details](SECURITY.md) and
 
 With Android SDK Build Tools installed, check that the signer reports release
 certificate SHA-256
-`15e8f8b1bdc371e479333347733b96319352445f78958aa7675196f9729ed252`:
+`3ed110b0286a96add09b83271d31473c0aaa72637b9bc69f48505898af024907` for 0.7.0 and later, or
+`15e8f8b1bdc371e479333347733b96319352445f78958aa7675196f9729ed252` for 0.4.0 to 0.6.0:
 
 ```sh
 apksigner verify --print-certs search-apk.apk
 ```
 
-Only that fingerprint can update an already installed release build.
+Android only updates an installed copy with an APK that has the same fingerprint. To move
+from 0.6.0 or older to 0.7.0, export the threads you want to keep, uninstall the old app,
+then install the new one.
 
 ## Build from source
 

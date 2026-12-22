@@ -64,7 +64,7 @@ always resolves to the latest one. To cut a release:
    R8 broke.
 3. Check the signer: `apksigner verify --print-certs app/build/outputs/apk/standard/release/app-standard-release.apk`
    must show certificate SHA-256
-   `15e8f8b1bdc371e479333347733b96319352445f78958aa7675196f9729ed252`. An APK signed
+   `3ed110b0286a96add09b83271d31473c0aaa72637b9bc69f48505898af024907` (0.6.0 and older: `15e8f8b1bdc371e479333347733b96319352445f78958aa7675196f9729ed252`). An APK signed
    with any other key cannot update an installed copy.
 4. Commit, tag (`v<versionName>`) and push, then copy the standard APK to `search-apk.apk`
    and run `gh release create v<versionName> search-apk.apk --target main`. The tag
