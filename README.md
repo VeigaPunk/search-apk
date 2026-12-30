@@ -1,4 +1,4 @@
-# Search 0.7.0 downloads
+# Search 0.7.1 downloads
 
 This branch holds the signed app only. The rest of the project is on [`main`](https://github.com/VeigaPunk/search-apk).
 

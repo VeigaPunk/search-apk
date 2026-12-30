@@ -1,2 +1,2 @@
-47d40bd524b55b1abcd46323246a7d2479a50593b80cfcae0859575bcd04c752  search-apk-fdroid.apk
-593006e59801a017dc70457c3ca9b9daa87b295d63898f4e635bce1da1ad4c1b  search-apk.apk
+8f2d66fe4ade7de0ece70cf98919d636f21dce7083ea2ba2df5f8a838f6c354c  search-apk-fdroid.apk
+b2ecf7b02290b9adb8e9c6c4994d8c211ffbba070162b21164e0763bdbe3ccd8  search-apk.apk
