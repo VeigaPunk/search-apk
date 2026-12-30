@@ -705,6 +705,13 @@ class BraveBackendTest {
     }
 
     @Test
+    fun fallbackOmitsSearchLangWhenTheQuestionNamesALanguage() = runTest {
+        // Device/answer code is English, but the question asks for French reporting: don't pin search_lang to English.
+        val named = fallback(answerIn("en").copy(namesLanguage = true)).first
+        assertNull(named.url.queryParameter("search_lang"))
+    }
+
+    @Test
     fun answers401WithPlanRefusalReturnsWebDigestWithoutRefreshingKey() = runTest {
         server.enqueue(errorResponse(401, """{"error":{"status":401,"code":"OPTION_NOT_IN_PLAN"}}"""))
         server.enqueue(jsonResponse(webSearchBody))

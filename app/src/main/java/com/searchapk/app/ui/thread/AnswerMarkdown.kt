@@ -207,10 +207,10 @@ private fun AnswerTable(model: com.mikepenz.markdown.compose.components.Markdown
         style,
         settings,
         { content, header, width, rowStyle ->
-            MarkdownTableHeader(content, header, width, rowStyle, maxLines = 3, annotatorSettings = settings)
+            MarkdownTableHeader(content, header, width, rowStyle, annotatorSettings = settings)
         },
         { content, row, width, rowStyle ->
-            MarkdownTableRow(content, row, width, rowStyle, LocalTableRowIndex.current, maxLines = 3, annotatorSettings = settings)
+            MarkdownTableRow(content, row, width, rowStyle, LocalTableRowIndex.current, annotatorSettings = settings)
         },
     )
 }

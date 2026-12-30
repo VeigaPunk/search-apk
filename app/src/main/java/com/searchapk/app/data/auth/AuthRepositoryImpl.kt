@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -483,10 +484,15 @@ class AuthRepositoryImpl internal constructor(
      * pending request it answers, matched by `state`, decides the provider and token endpoint. Marks
      * the waiting attempt as answered at once (so returning to the app is not read as a cancel),
      * then finishes the token exchange in the app scope, which also works when no caller is waiting
-     * any more.
+     * any more. Returns whether the `state` matched a pending request; only then should the caller
+     * bring the app to the front, so a foreign redirect cannot close a live Custom Tab.
      */
-    internal fun handleRedirect(uri: String?) {
-        val params = RedirectParams.parse(uri) ?: return
+    internal fun handleRedirect(uri: String?): Boolean {
+        val params = RedirectParams.parse(uri) ?: return false
+        // After process death the pending request may still be loading from local storage (no network).
+        runBlocking { restored.join() }
+        val pendingState = record.pending?.state
+        if (pendingState == null || pendingState != params.state) return false
         scope.launch {
             restored.join()
             // The stored request this exchange answers, once it shows its progress.
@@ -535,6 +541,7 @@ class AuthRepositoryImpl internal constructor(
                 )
             }
         }
+        return true
     }
 
     /** Shows the progress of the sign-in finishing [request], which takes over what is shown; with [onlyIfIdle] only when nothing is. */

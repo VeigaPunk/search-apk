@@ -219,13 +219,15 @@ class AuthRepositoryImplTest {
         val signIn = async { repo.authorize(Provider.EXA, browser) }
         val state = browser.opened.await().toHttpUrl().queryParameter("state")
 
-        repo.handleRedirect(redirect("code=stolen&state=forged"))
+        assertFalse(repo.handleRedirect("com.searchapk.app:/other?code=stolen&state=$state"))
+        assertFalse(repo.handleRedirect(redirect("code=stolen&state=forged")))
         assertEquals(state, store.record.pending?.state)
         assertFalse(signIn.isCompleted)
         assertTrue(exa.requestsTo("/oauth/token").isEmpty())
-        repo.handleRedirect(redirect("code=genuine&state=$state"))
+        assertTrue(repo.handleRedirect(redirect("code=genuine&state=$state")))
         assertEquals(Provider.EXA, signIn.await().provider)
         assertEquals("genuine", exa.requestsTo("/oauth/token").single().form()["code"])
+        assertFalse(repo.handleRedirect(redirect("code=genuine&state=$state")))
     }
 
     @Test
@@ -345,7 +347,8 @@ class AuthRepositoryImplTest {
     fun redirectAfterProcessDeathStillSignsIn() = runTest {
         val (restarted, state) = restartDuringSignIn()
         assertEquals(AuthState.SignedOut, restarted.state.value)
-        restarted.handleRedirect(redirect("code=code-1&state=$state"))
+        assertFalse(restarted.handleRedirect(redirect("code=code-1&state=other")))
+        assertTrue(restarted.handleRedirect(redirect("code=code-1&state=$state")))
         val signedIn = restarted.state.first { it is AuthState.SignedIn }
 
         assertTrue((signedIn as AuthState.SignedIn).session is Session.Account)

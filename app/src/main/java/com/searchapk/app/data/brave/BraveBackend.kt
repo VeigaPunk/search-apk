@@ -79,9 +79,9 @@ class BraveBackend(
     private val deviceLocale: () -> Locale = Locale::getDefault,
 ) : SearchBackend {
 
-    /** Research answers can stream for minutes, so the SSE calls must not inherit the shared read timeout. */
+    /** Research answers can stream for minutes; allow a long silence between events, but fail a dead connection. */
     private val streamingHttp: OkHttpClient = http.newBuilder()
-        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
         .build()
 
     /** API keys whose plan turned out not to include Answers. */
@@ -291,7 +291,7 @@ class BraveBackend(
             .addQueryParameter("count", FALLBACK_RESULTS.toString())
             .addQueryParameter("text_decorations", "false")
             .addQueryParameter("result_filter", "web")
-            .apply { searchLang(request.language.code)?.let { addQueryParameter("search_lang", it) } }
+            .apply { searchLang(request.language.code)?.takeIf { !request.language.namesLanguage }?.let { addQueryParameter("search_lang", it) } }
             .build()
         val results = http.withResponse(getRequest(url, key), ::networkFailure) { response ->
             if (!response.isSuccessful) throwHttpFailure(response, FALLBACK_PLAN_REFUSAL_MESSAGE)
