@@ -1,0 +1,19 @@
+{
+  "tag": "v0.7.1",
+  "title": "Search 0.7.1",
+  "notes": "`search-apk.apk` installs over 0.7.0 and keeps your threads. `search-apk-fdroid.apk` is the same app without Google ML Kit. Android 8.0 or newer. Coming from 0.6.0 or older, export your threads and uninstall it first, because the signing key is new since 0.7.0.\n\n## What is new\n\n- Brave's web-search fallback no longer pins results to your device language when your question explicitly asks for another language.\n- Answer streams from Brave, Exa and Parallel now time out after 180 seconds of silence so a dead connection ends with a network error instead of hanging forever.\n- An OAuth redirect that does not match a pending sign-in no longer closes an open sign-in tab or brings the app to the front.\n- Table cells in answers now wrap to their full height instead of cutting off after three lines.\n\nSHA-256:\n- `search-apk.apk`: `b2ecf7b02290b9adb8e9c6c4994d8c211ffbba070162b21164e0763bdbe3ccd8`\n- `search-apk-fdroid.apk`: `8f2d66fe4ade7de0ece70cf98919d636f21dce7083ea2ba2df5f8a838f6c354c`\n",
+  "files": [
+    {
+      "name": "search-apk.apk",
+      "branch": "downloads",
+      "path": "search-apk.apk",
+      "sha256": "b2ecf7b02290b9adb8e9c6c4994d8c211ffbba070162b21164e0763bdbe3ccd8"
+    },
+    {
+      "name": "search-apk-fdroid.apk",
+      "branch": "downloads",
+      "path": "search-apk-fdroid.apk",
+      "sha256": "8f2d66fe4ade7de0ece70cf98919d636f21dce7083ea2ba2df5f8a838f6c354c"
+    }
+  ]
+}

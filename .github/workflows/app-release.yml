@@ -1,0 +1,48 @@
+name: App release
+
+# Publishes the version that .github/app-release.json names as a GitHub release: the signed APK, kept on a branch,
+# together with the IPA that a run of ios.yml built and tested. Every file must match its checksum, and both go up
+# at once, so the newest release always has all of its downloads. Signing happens offline; no key is ever here.
+# To publish a newer version, change the JSON on main, or run this by hand from the Actions tab.
+on:
+  push:
+    branches: [main]
+    paths: [.github/app-release.json]
+  workflow_dispatch:
+
+concurrency:
+  group: app-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Publish the files together
+        run: |
+          set -euo pipefail
+          get() { jq -er ".$1" .github/app-release.json; }
+          tag=$(get tag)
+          if gh release view "$tag" > /dev/null 2>&1; then echo "$tag is already published"; exit 0; fi
+          mkdir -p files
+          while IFS=$'\t' read -r name branch path sum; do
+            git fetch -q --depth 1 origin "$branch"
+            git show "FETCH_HEAD:$path" > "files/$name"
+            echo "$sum  files/$name" | sha256sum --check -
+          done < <(jq -er '.files[] | [.name, .branch, .path, .sha256] | @tsv' .github/app-release.json)
+          if jq -e .ipa .github/app-release.json > /dev/null; then
+            gh run download "$(get ipa.run)" --name "$(get ipa.artifact)" --dir built
+            mv "$(find built -name '*.ipa' | head -n 1)" "files/$(get ipa.name)"
+            echo "$(get ipa.sha256)  files/$(get ipa.name)" | sha256sum --check -
+          fi
+          get notes > notes.md
+          gh release create "$tag" files/* --target "$GITHUB_SHA" --title "$(get title)" --notes-file notes.md --latest
