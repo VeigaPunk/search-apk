@@ -192,8 +192,9 @@ Brave offers no account OAuth route. Every request sends `X-Subscription-Token` 
   failure on a request that carried it is retried once without the field.
 - `GET /res/v1/web/search`, used for key validation and the ten-result Search-only
   fallback digest, with `text_decorations=false` and `result_filter=web` for the digest
-  and `search_lang` mapped from the answer language (Portuguese and Chinese in the
-  device's regional form, Norwegian as `nb`, only for codes in Brave's enum).
+  and `search_lang` mapped from the answer language when the question names none
+  (Portuguese and Chinese in the device's regional form, Norwegian as `nb`, only for
+  codes in Brave's enum).
 - `GET /res/v1/news/search` for Discover with `count=20`, `spellcheck=false` and
   `freshness=<UTC today minus three calendar days>to<today>`. This is a calendar-date
   range, not a rolling 72-hour window: a story can be a little older than 72 hours.

@@ -66,9 +66,9 @@ class ApiExaBackend(
     private val baseUrl: String = "https://api.exa.ai",
 ) : SearchBackend {
 
-    /** Research answers can stream for minutes, so the SSE calls must not inherit the shared read timeout. */
+    /** Research answers can stream for minutes; allow a long silence between events, but fail a dead connection. */
     private val streamingHttp: OkHttpClient = http.newBuilder()
-        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
         .build()
 
     override fun ask(request: AskRequest): Flow<AnswerEvent> = channelFlow {
